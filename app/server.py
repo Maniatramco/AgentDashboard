@@ -2557,8 +2557,16 @@ class ExclusiveServer(ThreadingHTTPServer):
 
 
 def main():
+    server = None
+    if "--after-update" in sys.argv:          # the old copy is still letting go of the port
+        for _ in range(30):
+            try:
+                server = ExclusiveServer((HOST, PORT), Handler)
+                break
+            except OSError:
+                time.sleep(1)
     try:
-        server = ExclusiveServer((HOST, PORT), Handler)
+        server = server or ExclusiveServer((HOST, PORT), Handler)
     except OSError:
         # already running: just make sure the runners are on, then exit
         try:
@@ -2578,6 +2586,8 @@ def main():
     gate.start()   # merge gate: checks open PRs in WSL and posts ci-ok / ai-review statuses
     import agent
     agent.start()  # Claude tasks (issue plan/build, @claude) for repos whose Claude workflows were removed
+    import autoupdate
+    autoupdate.start()   # keeps the Workshop Agent running, and updates it and this dashboard after a merge
     server.serve_forever()
 
 
