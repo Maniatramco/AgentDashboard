@@ -1,0 +1,48 @@
+name: Build Android app
+
+# Builds the Workshop Android app (a Trusted Web Activity that opens the cloud dashboard).
+# Runs on GitHub's own runners: free for this public repo, and they already have the Android SDK.
+# The bundle is published UNSIGNED as a GitHub release asset; it is signed with the private
+# upload key outside GitHub (the key is never stored in this public repo or its secrets).
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android-app.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Build the app bundle
+        run: |
+          CODE=$((100 + GITHUB_RUN_NUMBER))
+          echo "CODE=$CODE" >> "$GITHUB_ENV"
+          gradle -p android --no-daemon bundleRelease -PversionCode=$CODE -PversionName=1.0.$CODE
+          cp android/app/build/outputs/bundle/release/app-release.aab workshop-$CODE-unsigned.aab
+          ls -l workshop-*.aab
+
+      - name: Publish the unsigned bundle as a release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "android-$CODE" workshop-$CODE-unsigned.aab \
+            --title "Workshop Android $CODE (unsigned)" \
+            --notes "Unsigned bundle. Sign with the upload key, then upload to Play (internal testing)." \
+            --prerelease

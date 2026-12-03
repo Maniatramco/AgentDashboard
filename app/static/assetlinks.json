@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.maniatramco.workshop",
+      "sha256_cert_fingerprints": [
+        "59:55:85:1A:7A:55:43:C0:B8:F2:61:8B:B3:19:72:75:C1:0B:B7:C6:F3:CE:A8:1F:91:7C:CC:85:2F:3F:94:45"
+      ]
+    }
+  }
+]
