@@ -399,7 +399,7 @@ def build_snapshot():
                 errors.append(str(e))
         snap["items"].sort(key=lambda x: x["updated_at"], reverse=True)
         snap["releases"] = []
-        for f in [pool.submit(release_summary, r, token) for r in REPOS]:
+        for f in [pool.submit(release_summary, r, token) for r in release_repos()]:
             try:
                 rs = f.result()
                 if rs:
@@ -597,7 +597,7 @@ def detail(kind, repo, ident):
     token = token_cached()
     if not token:
         return {"error": f"gh is not logged in as {OWNER}"}
-    if repo not in REPOS:
+    if repo not in REPOS and not (kind == "run" and repo in release_repos()):   # release logs of the phone app too
         return {"error": "unknown repo"}
     full_json = "application/vnd.github.full+json"
     if kind in ("pr", "issue"):
@@ -1614,7 +1614,13 @@ def watchdog_tasks():
 _release_info = {}  # run id -> {"version_code", "tester_link"} parsed once from a finished run's log
 
 
-RELEASE_REPOS = ["little-kitchen", "muddy-paws-spa", "Book", "Lapi"]   # always show a Releases card (with Publish)
+RELEASE_REPOS = ["little-kitchen", "muddy-paws-spa", "Book", "Lapi", "workshop-agent"]   # always show a Releases card (with Publish)
+
+
+def release_repos():
+    """Apps with a Releases card: the watched apps, plus the Workshop Agent phone app (published like the others,
+    but not one of the apps Claude builds features in, so it is not in REPOS)."""
+    return REPOS + [r for r in RELEASE_REPOS if r not in REPOS]
 _pending_pr = {}   # repo -> (checked_at, PR number that adds play-release.yml, or None)
 
 
@@ -1715,6 +1721,7 @@ PLAY_APPS = {  # package and Internal testing link per app (fixed in Play Consol
     "muddy-paws-spa": ("com.maniatramco.muddypaws", "https://play.google.com/apps/internaltest/4701586315103519279"),
     "Book": ("com.maniatramco.bookreader", "https://play.google.com/apps/internaltest/4700369064707474650"),
     "Lapi": ("com.maniatramco.lapi", "https://play.google.com/apps/internaltest/4701458884337905330"),
+    "workshop-agent": ("com.maniatramco.workshopagent", "https://play.google.com/apps/internaltest/4700578012885564767"),
 }
 
 
@@ -1775,7 +1782,7 @@ def release_info(repo, r, token):
 def dispatch_release(body, token):
     """Publish (play-release.yml) or promote (play-promote.yml). Only called after Mani confirmed in the page."""
     repo, action = body.get("repo"), body.get("action")
-    if repo not in REPOS:
+    if repo not in release_repos():
         return 400, {"message": "unknown app"}
     if action == "publish":
         track = body.get("track")
