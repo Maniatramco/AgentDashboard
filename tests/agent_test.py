@@ -42,6 +42,7 @@ class FakeGH:
     def __init__(self):
         self.issues, self.events, self.comments, self.review_comments = {}, [], [], []
         self.workflows = set()   # workflow paths still on main
+        self.removed_at = None   # when the workflow was removed from main
         self.sent = []
 
     def get(self, path, token, accept=None):
@@ -57,6 +58,8 @@ class FakeGH:
             return list(self.review_comments)
         if "/issues/" in path:
             return self.issues[int(path.rsplit("/", 1)[1])]
+        if "/commits?path=" in path:
+            return [{"commit": {"committer": {"date": self.removed_at}}}] if self.removed_at else []
         if "/pulls?state=all" in path or "matching-refs" in path:
             return []
         raise AssertionError("unexpected GET " + path)
@@ -116,8 +119,17 @@ class AgentTests(unittest.TestCase):
         self.st["cursor"].clear()
         self.gh.issues[7] = issue()
         self.assertEqual(self.poll(), [])
+        self.assertEqual(self.st["jobs"], [])
         self.gh.issues[8] = issue(8, created=iso(datetime.now(timezone.utc) + timedelta(seconds=30)))
         self.assertEqual(self.poll(), [("plan", 8)])
+
+    def test_first_poll_picks_up_issues_since_switch(self):
+        # the workflow was removed 10 minutes ago; an issue opened 5 minutes ago (before the first poll) is handled
+        self.st["cursor"].clear()
+        self.gh.removed_at = iso(NOW - timedelta(minutes=10))
+        self.gh.issues[7] = issue(created=iso(NOW - timedelta(minutes=5)))
+        self.gh.issues[6] = issue(6, created=iso(NOW - timedelta(minutes=20)))   # Actions handled this one
+        self.assertEqual(self.poll(), [("plan", 7)])
 
     def test_new_issue_plans_once(self):
         self.gh.issues[7] = issue(created=LATER)

@@ -250,6 +250,23 @@ def branch_built(repo, n, token):
     return False
 
 
+def switched_at(repo, token):
+    """When the repo's Claude workflow was removed from the default branch (newest commit touching it),
+    clamped to the last hour; now if unknown."""
+    floor, best = _now() - timedelta(hours=1), None
+    for path in WORKFLOWS.values():
+        try:
+            cs = S.gh_get(f"repos/{gate.full(repo)}/commits?path={path}&per_page=1", token)
+            t = S.parse_time(cs[0]["commit"]["committer"]["date"]) if cs else None
+        except Exception:  # noqa: BLE001
+            t = None
+        if t and (best is None or t > best):
+            best = t
+    if best is None:
+        return _iso(_now())
+    return _iso(max(best, floor))
+
+
 def _running_window(st, repo, n, created_at):
     """A comment by the dashboard's own account made while a job ran on this issue (Claude's own words)."""
     for j in st["jobs"]:
@@ -274,13 +291,14 @@ def poll_repo(repo, st, token):
     do_issue, do_mention = active(repo, "issue", token), active(repo, "mention", token)
     if not (do_issue or do_mention):
         return
-    first = repo not in st["cursor"]
-    cursor = st["cursor"].get(repo) or _iso(_now())
     poll_start = _now()
+    if repo not in st["cursor"]:
+        # first time this repo is ours: start when GitHub Actions stopped handling it (the commit that removed
+        # the workflow), so activity in between isn't lost; never earlier than 1 hour ago
+        st["cursor"][repo] = switched_at(repo, token)
+    cursor = st["cursor"][repo]
     since = _iso(datetime.strptime(cursor, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) - timedelta(minutes=5))
     st["cursor"][repo] = _iso(poll_start)
-    if first:
-        return   # start from now: never replay old activity
     seen = st["seen"]
     me = my_login(token)
     plan_mode = S.plan_mode_for(repo) if repo in S.REPOS else "on"
