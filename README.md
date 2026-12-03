@@ -98,3 +98,16 @@ Re-run the setup only if you make a new client secret. The agent log is `C:\User
 | Site down after a VM restart | Services start automatically. In Cloud Shell: `ssh -i ~/.ssh/workshop ubuntu@130.210.33.235 'systemctl status workshop caddy'`. |
 
 If the VM is ever recreated it gets a new public IP, so the URL changes: update `SITE` in `deploy.yml`, the OAuth app URLs and `url` in the PC's `cloud.json`.
+
+## Android app (Google Play, private)
+
+`android/` is a tiny Trusted Web Activity: the Play app "Workshop" (`com.maniatramco.workshop`) opens
+the cloud dashboard full screen in Chrome, so sign-in and every dashboard change work without an app update.
+
+- **Build + publish:** `.github/workflows/android-app.yml` runs on GitHub's free runners. Pull requests only build; a merge to main that changes `android/` builds, signs and publishes to Play internal testing automatically.
+  Secrets are added once with `pc/Add-Workshop-Play-Secrets.ps1`.
+- **Upload key:** `workshop-upload.jks` is kept only in the project's private files and in the repo secret, never in the code.
+- **Full screen check:** the site serves `/.well-known/assetlinks.json` (from `app/static/assetlinks.json`, public).
+  It must list the SHA-256 of the upload key **and** of Play's app signing key (Play Console > Test and release >
+  App integrity). Without a match the app still works but shows a small address bar.
+- **New address:** if the VM's IP (and so the sslip.io address) changes, build with `-PsiteHost=<new host>`.

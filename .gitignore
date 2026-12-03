@@ -1,2 +1,8 @@
 __pycache__/
+*.pyc
 app/gate-logs/
+android/.gradle/
+android/build/
+android/app/build/
+*.jks
+*.keystore
