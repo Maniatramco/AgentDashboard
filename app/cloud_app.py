@@ -112,6 +112,23 @@ def send_cmd(c):
         cmd_cond.notify_all()
 
 
+# ---------------------------------------------------------------- Workshop Agent relay
+# The Workshop Agent runs on the PC (127.0.0.1:8770, Claude Code with Mani's sign-in). From a phone it's reached at
+# /agent/ on this site, behind the same GitHub sign-in: each request goes to the PC over the /pc/wait channel the PC
+# already keeps open, and pc_agent.py sends the answer back in pieces (chat answers stream as Claude writes).
+import queue  # noqa: E402
+agent_reqs = {}    # id -> Queue of {"status", "ctype", "data" (base64), "done"}
+
+
+def relay_to_pc(method, path, body, ctype):
+    rid = secrets.token_urlsafe(12)
+    q = queue.Queue()
+    agent_reqs[rid] = q
+    send_cmd({"type": "agent", "id": rid, "method": method, "path": path, "ctype": ctype,
+              "body": base64.b64encode(body or b"").decode()})
+    return rid, q
+
+
 def _pc_stats(wsl_up):
     d = pc["data"].get("pc") if pc_online() else None
     if d:
@@ -226,8 +243,9 @@ GH_ICON = ('<svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" 
            '2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>')
 
 
-def page(msg, button=True):
-    btn = f'<a class="btn" href="/login/start">{GH_ICON}Sign in with GitHub</a>' if button else ""
+def page(msg, button=True, nxt=""):
+    start = "/login/start?next=/agent/" if nxt == "/agent/" else "/login/start"
+    btn = f'<a class="btn" href="{start}">{GH_ICON}Sign in with GitHub</a>' if button else ""
     return PAGE.replace("%MSG%", msg).replace("%BTN%", btn).encode()
 
 
@@ -261,7 +279,8 @@ class Handler(S.Handler):
             if not oauth_cfg().get("client_id"):
                 return self._send(200, page("Almost ready. Finish the setup on your PC to turn on sign-in.", False),
                                   "text/html; charset=utf-8")
-            return self._send(200, page("Your app workshop. Private: only Maniatramco can sign in."), "text/html; charset=utf-8")
+            nxt = urllib.parse.parse_qs(p.query).get("next", [""])[0]
+            return self._send(200, page("Your app workshop. Private: only Maniatramco can sign in.", True, nxt), "text/html; charset=utf-8")
         if p.path == "/login/start":
             cfg = oauth_cfg()
             if not cfg.get("client_id"):
@@ -269,8 +288,10 @@ class Handler(S.Handler):
             st = secrets.token_urlsafe(24)
             q = urllib.parse.urlencode({"client_id": cfg["client_id"], "redirect_uri": f"https://{DOMAIN}/oauth/callback",
                                         "state": st, "allow_signup": "false"})
+            nxt = "agent" if urllib.parse.parse_qs(p.query).get("next", [""])[0] == "/agent/" else "home"
             return self._redirect("https://github.com/login/oauth/authorize?" + q,
-                                  [f"ws_state={st}; Path=/oauth; Max-Age=600; Secure; HttpOnly; SameSite=Lax"])
+                                  [f"ws_state={st}; Path=/oauth; Max-Age=600; Secure; HttpOnly; SameSite=Lax",
+                                   f"ws_next={nxt}; Path=/oauth; Max-Age=600; Secure; HttpOnly; SameSite=Lax"])
         if p.path == "/oauth/callback":
             q = urllib.parse.parse_qs(p.query)
             st = read_cookies(self.headers.get("Cookie", "")).get("ws_state")
@@ -289,7 +310,8 @@ class Handler(S.Handler):
             login = github_login(at) if at else ""
             if login.lower() != OWNER_L:
                 return self._send(403, page("This workshop is private.", False), "text/html; charset=utf-8")
-            return self._redirect("/", [f"ws_session={make_session(login)}; Path=/; Max-Age={SESSION_DAYS * 86400}; "
+            back = "/agent/" if read_cookies(self.headers.get("Cookie", "")).get("ws_next") == "agent" else "/"
+            return self._redirect(back, [f"ws_session={make_session(login)}; Path=/; Max-Age={SESSION_DAYS * 86400}; "
                                         "Secure; HttpOnly; SameSite=Lax",
                                         "ws_state=; Path=/oauth; Max-Age=0; Secure; HttpOnly; SameSite=Lax"])
         if p.path == "/logout":
@@ -320,12 +342,61 @@ class Handler(S.Handler):
             for ev in log_waiters.pop(name, []):
                 ev.set()
             return self._send(200, {"ok": True})
+        if method == "POST" and self.path == "/pc/agent":
+            b = self._body(20_000_000)
+            q = agent_reqs.get(b.get("id", ""))
+            if q:
+                q.put(b)
+            return self._send(200, {"ok": bool(q)})
         if method == "POST" and self.path == "/pc/config":
             b = self._body(10_000)
             if b.get("client_id") and b.get("client_secret"):
                 jsave("oauth.json", {"client_id": b["client_id"].strip(), "client_secret": b["client_secret"].strip()})
             return self._send(200, {"ok": True})
         return self._send(404, {"error": "not found"})
+
+    def _agent(self, method):
+        """/agent/... -> the Workshop Agent on the PC. Signed-in owner only; POSTs only from this site's own pages."""
+        if self.path.split("?")[0] == "/agent":
+            return self._redirect("/agent/")
+        origin = self.headers.get("Origin")
+        if method == "POST" and origin and origin != "https://" + DOMAIN:
+            return self._send(403, {"error": "forbidden"})
+        if not pc_online():
+            return self._send(503, {"error": "Your PC isn't connected right now, so the agent can't answer. It reconnects by itself when the PC is on."})
+        body = b""
+        if method == "POST":
+            n = int(self.headers.get("Content-Length", "0"))
+            if n > 2_000_000:
+                return self._send(413, {"error": "too large"})
+            body = self.rfile.read(n)
+        rid, q = relay_to_pc(method, self.path[len("/agent"):] or "/", body, self.headers.get("Content-Type", ""))
+        try:
+            try:
+                first = q.get(timeout=40)
+            except queue.Empty:
+                return self._send(504, {"error": "Your PC didn't answer in time. Try again."})
+            self.send_response(int(first.get("status", 200)))
+            self.send_header("Content-Type", first.get("ctype") or "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.close_connection = True   # no length: the body ends when the PC says done
+            piece = first
+            while True:
+                if piece.get("data"):
+                    self.wfile.write(base64.b64decode(piece["data"]))
+                    self.wfile.flush()
+                if piece.get("done"):
+                    return None
+                try:
+                    piece = q.get(timeout=180)
+                except queue.Empty:
+                    return None
+        except (BrokenPipeError, ConnectionResetError):
+            return None
+        finally:
+            agent_reqs.pop(rid, None)
 
     def do_GET(self):
         if self.path.startswith("/pc/"):
@@ -341,9 +412,11 @@ class Handler(S.Handler):
         if r is not None or self.path.split("?")[0] in ("/login", "/login/start", "/oauth/callback", "/logout"):
             return r
         if not self._authed():
-            if self.path.startswith("/api/"):
+            if self.path.startswith("/api/") or self.path.startswith("/agent/api/"):
                 return self._send(401, {"error": "Please sign in again."})
-            return self._redirect("/login")
+            return self._redirect("/login?next=/agent/" if self.path.startswith("/agent") else "/login")
+        if self.path == "/agent" or self.path.startswith("/agent/") or self.path.startswith("/agent?"):
+            return self._agent("GET")
         return super().do_GET()
 
     def do_POST(self):
@@ -351,6 +424,8 @@ class Handler(S.Handler):
             return self._pc("POST")
         if not self._authed():
             return self._send(401, {"error": "Please sign in again."})
+        if self.path.startswith("/agent/"):
+            return self._agent("POST")
         if self.path == "/api/ensure":
             return self._send(200, {"ok": True})
         return super().do_POST()

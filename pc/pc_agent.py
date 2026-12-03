@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,9 +89,54 @@ def runner_log(name, lines):
     return S.runner_log(name, min(int(lines), 60000))
 
 
+AGENT = "http://127.0.0.1:8770"   # the Workshop Agent on this PC
+
+
+def agent_request(c):
+    """Answer one /agent/... request from the cloud with the local Workshop Agent, sending the answer back in pieces."""
+    import base64
+    rid = c.get("id", "")
+
+    def piece(data=b"", done=False, status=None, ctype=None):
+        b = {"id": rid, "data": base64.b64encode(data).decode(), "done": done}
+        if status is not None:
+            b.update(status=status, ctype=ctype)
+        call("POST", "/pc/agent", b, timeout=30)
+
+    path = str(c.get("path") or "/")
+    if not path.startswith("/") or path.startswith("//"):
+        return piece(b'{"error":"bad path"}', True, 400, "application/json")
+    body = base64.b64decode(c.get("body") or "") if c.get("method") == "POST" else None
+    headers = {"Content-Type": c.get("ctype") or "application/json"} if body is not None else {}
+    req = urllib.request.Request(AGENT + path, data=body, method=c.get("method", "GET"), headers=headers)
+    try:
+        r = urllib.request.urlopen(req, timeout=180)
+    except urllib.error.HTTPError as e:
+        r = e
+    except Exception as e:  # noqa: BLE001
+        return piece(json.dumps({"error": f"The Workshop Agent isn't running on the PC ({e.__class__.__name__})."}).encode(),
+                     True, 502, "application/json")
+    ctype = r.headers.get("Content-Type", "application/octet-stream")
+    status = getattr(r, "status", None) or r.getcode()
+    with r:
+        if "ndjson" not in ctype:
+            return piece(r.read(), True, status, ctype)
+        # chat: stream lines as Claude writes, a few times a second at most
+        piece(b"", False, status, ctype)
+        buf, last = b"", time.time()
+        for line in r:
+            buf += line
+            if time.time() - last > 0.25:
+                piece(buf)
+                buf, last = b"", time.time()
+        piece(buf, True)
+
+
 def handle(c):
     try:
-        if c.get("type") == "log":
+        if c.get("type") == "agent":
+            agent_request(c)
+        elif c.get("type") == "log":
             name = str(c.get("runner", ""))
             call("POST", "/pc/log", {"runner": name, "lines": c.get("lines", 400), "result": runner_log(name, c.get("lines", 400))},
                  timeout=120)
