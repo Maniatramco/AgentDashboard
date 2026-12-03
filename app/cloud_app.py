@@ -139,7 +139,7 @@ def _pc_stats(wsl_up):
 
 def _probe_pc():
     p = pc["data"].get("probe") or {} if pc_online() else {}
-    res = {k: set(p.get(k, [])) for k in ("busy", "claude", "browser")}
+    res = {k: set(p.get(k, [])) for k in ("busy", "claude", "browser", "queue")}
     return res, S.wsl_running()
 
 
@@ -169,6 +169,18 @@ S.probe_pc = _probe_pc
 S.runner_log = _runner_log
 S.ensure_runners = lambda: send_cmd({"type": "start"})
 S.stop_runners = lambda: send_cmd({"type": "stop"})
+S.install_queue_tool = lambda: False   # the PC installs it
+
+
+def _cancel_ticket(ticket):
+    """The queue lives in WSL on the PC: pass the cancel on. True when the PC is connected to take it."""
+    if not pc_online():
+        return False
+    send_cmd({"type": "queue_cancel", "ticket": ticket})
+    return True
+
+
+S.cancel_ticket = _cancel_ticket
 _orig_snapshot = S.build_snapshot
 
 

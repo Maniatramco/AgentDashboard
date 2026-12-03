@@ -100,6 +100,10 @@ if [ "$MODE" = pr ]; then
   if [ -n "$BAD" ]; then echo "Changed protected files:"; echo "$BAD"; exit 10; fi
   echo ok
 fi
+# heavy builds on the PC take turns (the dashboard installs the queue); Gradle is capped in ~/.gradle
+if [ -f /var/tmp/workshop-build-queue/queue.sh ]; then
+  . /var/tmp/workshop-build-queue/queue.sh; bq_enter "${FULL#*/}" "Merge check ${SHA:0:7}" "gate-${FULL#*/}-${SHA:0:12}"
+fi
 # Mani's own check script on main wins (read from main, so a PR cannot change its own gate)
 if git show "origin/$BASE:.workshop/gate.sh" > /tmp/gate-$REPO.sh 2>/dev/null; then
   step "custom .workshop/gate.sh from $BASE"; bash /tmp/gate-$REPO.sh; exit $?

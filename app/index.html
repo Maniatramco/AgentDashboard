@@ -510,6 +510,16 @@
   .lanehead { display: flex; align-items: center; gap: 8px; padding: 2px 20px 0; font-family: var(--font-display); font-weight: 700; font-size: 14px; color: var(--ink-2); }
   .lanehead svg { width: 18px; height: 18px; }
   #relLane { border-top: 1px dashed var(--line-2); margin-top: 4px; padding-top: 12px; }
+  .bq { display: grid; }
+  .bq-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); }
+  .bq-pos { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px;
+            background: var(--raised); border: 1px solid var(--line-2); color: var(--muted); }
+  .bq-row.building .bq-pos { background: var(--run); color: #fff; }
+  .bq-main { min-width: 0; }
+  .bq-what { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bq-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+  .bq-acts { display: flex; gap: 6px; align-items: center; }
+  @media (max-width: 560px) { .bq-row { grid-template-columns: 30px minmax(0, 1fr); padding: 12px 14px; } .bq-acts { grid-column: 2; } }
   .flow.flow3 { grid-template-columns: minmax(0,1fr) 56px minmax(0,1fr) 56px minmax(0,1fr) !important; }
   .gplay-mark { width: 52px; height: 52px; margin: 0 auto 6px; display: block; filter: saturate(.6); transition: filter .5s, transform .5s; }
   .node.hot .gplay-mark { filter: none; animation: markpulse 2.4s ease-in-out infinite; }
@@ -775,6 +785,12 @@
 
 
 
+
+        <div class="panel hidden" id="bqPanel">
+          <div class="phead"><svg class="i" style="color:var(--run)"><use href="#i-runner"/></svg><h3>Build queue</h3><span class="lcount" id="bqCount"></span>
+            <span class="sub">Big builds run one after another, in the order they were asked for, so your PC never runs out of memory.</span></div>
+          <div class="bq" id="bqList"></div>
+        </div>
 
         <div class="panel">
           <div class="phead"><h3>Needs your review</h3><span class="sub" id="reviewNote"></span><span class="spacer"></span>
@@ -1285,6 +1301,7 @@ function renderFlows(f) {
   const runners = (f.runners || []).filter(r => inRepo(r.repo) && !relRunners.has(r.name));
   const working = runners.filter(r => r.busy);
   renderReleaseLane(releases, f);
+  renderBuildQueue(f.build_queue || []);
   // the Claude lane hides while only releases run; when nothing runs at all it stays as the calm idle picture
   const nothing = !active.length && !releases.length;
   $('claudeLane').classList.toggle('hidden', !active.length);
@@ -1375,6 +1392,41 @@ function renderFlows(f) {
   if (view === 'runners') renderLists();
   markNew();
   flowField(claudeNow.length > 0);
+}
+function renderBuildQueue(q) {
+  q = q.filter(t => inRepo(t.repo));
+  $('bqPanel').classList.toggle('hidden', !q.length);
+  if (!q.length) { $('bqList').innerHTML = ''; return; }
+  const waiting = q.filter(t => t.state !== 'building').length;
+  $('bqCount').textContent = waiting ? `${waiting} waiting` : '1 building';
+  const since = (iso) => iso ? `<span data-since="${esc(iso)}">${dur(Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000)))}</span>` : '';
+  $('bqList').innerHTML = q.map(t => {
+    const building = t.state === 'building';
+    return `<div class="bq-row ${building ? 'building' : ''}" data-r="${esc(t.repo)}">
+      <div class="bq-pos" title="${building ? 'Building now' : 'Place in line'}">${building ? '▶' : t.position}</div>
+      <div class="bq-main"><div class="bq-what">${esc(t.what || 'Build')}</div>
+        <div class="bq-meta">${repo(t.repo)}${building ? pill('run', 'Building') + `<span>for ${since(t.started_at)}</span>` : pill('idle', 'Waiting') + `<span>asked ${since(t.requested_at)} ago</span>`}</div></div>
+      <div class="bq-acts">${t.run_url ? `<a class="btn sm" href="${esc(t.run_url)}" target="_blank" rel="noopener">Open run</a>` : ''}
+        <button class="btn sm" data-bq-cancel="${esc(t.ticket)}">Cancel</button></div>
+    </div>`;
+  }).join('');
+  $('bqList').querySelectorAll('[data-bq-cancel]').forEach(b => b.onclick = async (ev) => {
+    ev.stopPropagation();
+    const t = q.find(x => x.ticket === b.dataset.bqCancel);
+    if (!t) return;
+    const no = $('askNo'), noText = no.textContent;
+    no.textContent = t.state === 'building' ? 'Keep building' : 'Keep it';
+    const ok = await ask(`Cancel ${t.what || 'this build'}?`,
+      `<b>${esc(t.repo)}</b> ${t.state === 'building' ? 'is building now. It stops, and nothing is uploaded.' : 'leaves the queue and never starts building.'} The next build in line goes on. You can start it again later.`, 'Cancel build', true);
+    no.textContent = noText;
+    if (!ok) return;
+    b.disabled = true; b.textContent = 'Cancelling…';
+    const r = await fetch('/api/act', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'},
+      body: JSON.stringify({action: 'cancel_build', ticket: t.ticket, repo: t.repo, run_id: t.run_id})});
+    const j = await r.json().catch(() => ({}));
+    toast(j.message || (r.ok ? 'Cancelled' : r.statusText), !r.ok);
+    load();
+  });
 }
 function renderReleaseLane(rel, f) {
   rel = [...rel].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));   // newest first

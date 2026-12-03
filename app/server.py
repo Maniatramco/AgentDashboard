@@ -4,6 +4,7 @@ Shows the self-hosted runners in WSL (Ubuntu), their jobs, recent workflow runs 
 GitHub is queried with the Maniatramco account via `gh auth token --user Maniatramco`;
 the token stays in this process's memory and is never sent to the page or written to disk.
 """
+import base64
 import ctypes
 import json
 import re
@@ -686,6 +687,8 @@ def act(body):
     repo, n, action = body.get("repo"), body.get("number"), body.get("action")
     if action in ("publish", "promote"):
         return dispatch_release(body, token)
+    if action == "cancel_build":
+        return cancel_build(body, token)
     if action == "create_issue":
         title = (body.get("title") or "").strip()
         kind = body.get("kind") if body.get("kind") in ("Fix", "New feature", "Change") else "Change"
@@ -1099,20 +1102,121 @@ for p in $(pgrep -if 'chrom|playwright'); do
   c=$(readlink /proc/$p/cwd 2>/dev/null)
   case "$c" in */actions-runners/*/_work*) d=${c#*/actions-runners/}; echo "BROWSER ${d%%/*}";; esac
 done
+for f in /var/tmp/workshop-build-queue/*.json; do
+  [ -f "$f" ] || continue
+  pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$f")
+  [ -n "$pid" ] && [ -d "/proc/$pid" ] && echo "QUEUE $(basename "$f") $(tr -d '\n' < "$f")"
+done
 '''
 
 
 def probe_pc():
     """Real-time look inside WSL: which runners run a job right now, and on which Claude / a browser runs."""
-    res = {"busy": set(), "claude": set(), "browser": set()}
+    res = {"busy": set(), "claude": set(), "browser": set(), "queue": set()}
     if not wsl_running():
         return res, False
     code, out = run(["wsl.exe", "-d", DISTRO, "--exec", "bash", "-c", PROBE_SCRIPT], timeout=15)
     for line in out.splitlines():
+        if line.startswith("QUEUE "):
+            res["queue"].add(line[6:].strip())   # "<ticket name> <json>": sorting the strings keeps the queue order
+            continue
         parts = line.strip().split(" ", 1)
         if len(parts) == 2 and parts[0] in ("BUSY", "CLAUDE", "BROWSER"):
             res[{"BUSY": "busy", "CLAUDE": "claude", "BROWSER": "browser"}[parts[0]]].add("mani-pc-" + parts[1])
     return res, True
+
+
+# ---------------------------------------------------------------- build queue (heavy builds one after another)
+QUEUE_DIR = "/var/tmp/workshop-build-queue"
+QUEUE_TOOL = os.path.join(HERE, "build-queue.sh")
+
+
+def build_queue(probe):
+    """The PC's build queue, oldest request first: [{ticket, repo, what, state, requested_at, started_at, run_id, run_url, position}]."""
+    out = []
+    for line in sorted(probe.get("queue") or []):
+        name, _, js = line.partition(" ")
+        try:
+            t = json.loads(js)
+        except ValueError:
+            continue
+        if not re.fullmatch(r"[0-9]{13}-[A-Za-z0-9._-]+\.json", name):
+            continue
+        out.append({"ticket": name[:-5], "repo": t.get("repo"), "what": t.get("what"), "state": t.get("state"),
+                    "requested_at": t.get("requested_at"), "started_at": t.get("started_at"),
+                    "run_id": t.get("run_id"), "run_url": t.get("run_url")})
+    for i, t in enumerate(out):
+        t["position"] = i + 1
+    return out
+
+
+def install_queue_tool():
+    """Put build-queue.sh where the builds find it in WSL (/var/tmp/workshop-build-queue/queue.sh). Safe to repeat."""
+    try:
+        with open(QUEUE_TOOL, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode()
+    except OSError:
+        return False
+    code, _ = run(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "bash", "-c", INSTALL_QUEUE_SCRIPT, "q", QUEUE_DIR, b64, GRADLE_CAP],
+                  timeout=60)
+    return code == 0
+
+
+# Also caps Gradle for every user in WSL: ~/.gradle/gradle.properties wins over each app's own gradle.properties
+# (Flutter's template asks for 8 GB), so an Android build stays near 3 GB (Kotlin compiles inside Gradle), and nothing stays in memory after it.
+GRADLE_CAP = """# >>> workshop memory cap (managed by the Workshop dashboard)
+org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m
+org.gradle.daemon=false
+org.gradle.workers.max=2
+kotlin.compiler.execution.strategy=in-process
+# <<< workshop memory cap"""
+
+INSTALL_QUEUE_SCRIPT = r'''
+set -e
+D="$1"
+mkdir -p "$D" && chmod 1777 "$D"
+echo "$2" | base64 -d > "$D/.queue.sh.new" && chmod 755 "$D/.queue.sh.new" && mv -f "$D/.queue.sh.new" "$D/queue.sh"
+CAP="$3"
+for h in /home/* /root; do
+  [ -d "$h" ] || continue
+  u=$(stat -c %U "$h")
+  mkdir -p "$h/.gradle"; f="$h/.gradle/gradle.properties"; touch "$f"
+  sed -i '/^# >>> workshop memory cap/,/^# <<< workshop memory cap/d' "$f"
+  printf '%s\n' "$CAP" >> "$f"
+  chown "$u" "$h/.gradle" "$f" 2>/dev/null || true
+done
+'''
+
+
+def cancel_build(body, token):
+    """Cancel one build in the queue: the GitHub run (when it is one) and the ticket on the PC."""
+    ticket = str(body.get("ticket") or "")
+    if not re.fullmatch(r"[0-9]{13}-[A-Za-z0-9._-]+", ticket):
+        return 400, {"message": "Which build?"}
+    repo, run_id = body.get("repo"), body.get("run_id")
+    msg = []
+    if run_id and str(run_id).isdigit() and repo in release_repos():
+        code, res = gh_send("POST", f"repos/{full(repo)}/actions/runs/{int(run_id)}/cancel", token)
+        if code in (202, 204):
+            msg.append("GitHub is stopping the run.")
+        elif code == 409:
+            msg.append("The run had already finished.")
+        else:
+            msg.append("GitHub refused: " + str(res.get("message")))
+    ok = cancel_ticket(ticket)
+    if ok:
+        msg.append("Taken out of the build queue.")
+    if not msg:
+        return 502, {"message": "Your PC did not answer, so the build was not cancelled."}
+    return 200, {"message": "Cancelled. " + " ".join(msg)}
+
+
+def cancel_ticket(ticket):
+    """Drop <ticket>.cancel next to the ticket in WSL; the waiting or building step sees it within seconds."""
+    if not re.fullmatch(r"[0-9]{13}-[A-Za-z0-9._-]+", ticket or ""):
+        return False
+    code, out = run(["wsl.exe", "-d", DISTRO, "--exec", "bash", f"{QUEUE_DIR}/queue.sh", "cancel", ticket], timeout=20)
+    return code == 0 and "cancelled" in out
 
 
 def active_runner(jobs):
@@ -1421,6 +1525,7 @@ def flows():
                 "busy": x["name"] in probe["busy"], "claude": x["name"] in claude_on,
                 "browser": x["name"] in probe["browser"]} for x in snap["runners"]]
     return {"tasks": tasks, "stages": STAGES, "claude_track": CLAUDE_TRACK, "stale_s": STALE_S, "rel_stages": REL_STAGES, "runners": runners, "wsl_up": wsl_up,
+            "build_queue": build_queue(probe),
             "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
@@ -2075,6 +2180,7 @@ def ensure_runners():
             break
         time.sleep(2)
     run(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "systemctl", "start", "actions.runner.*"], timeout=60)
+    install_queue_tool()
 
 
 def stop_runners():
@@ -2341,6 +2447,7 @@ def main():
         return
     if "--no-ensure" not in sys.argv and not keepalive_pids():
         do_action("start")
+    threading.Thread(target=install_queue_tool, daemon=True).start()   # heavy builds take turns through it
     threading.Thread(target=refresher, daemon=True).start()
     threading.Thread(target=watchdog_loop, daemon=True).start()
     sys.modules.setdefault("server", sys.modules[__name__])   # gate.py's "import server" must get this module, not a 2nd copy

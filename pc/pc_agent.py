@@ -140,6 +140,9 @@ def handle(c):
             name = str(c.get("runner", ""))
             call("POST", "/pc/log", {"runner": name, "lines": c.get("lines", 400), "result": runner_log(name, c.get("lines", 400))},
                  timeout=120)
+        elif c.get("type") == "queue_cancel":
+            ok = S.cancel_ticket(str(c.get("ticket") or ""))
+            log(f"build queue: cancel {c.get('ticket')} -> {'ok' if ok else 'not found'}")
         elif c.get("type") == "start":
             log("start runners (from cloud)")
             S.ensure_runners()
