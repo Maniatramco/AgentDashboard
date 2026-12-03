@@ -336,6 +336,8 @@ class Handler(S.Handler):
         tok = is_owner_token(self.headers.get("Authorization", ""))
         if not tok:
             return self._send(404, {"error": "not found"})
+        if method == "POST" and self.path == "/pc/ask":
+            return self._ask()             # a reader, not the PC: its token is not kept
         set_token(tok)
         if method == "GET" and self.path == "/pc/wait":
             with cmd_cond:
@@ -367,6 +369,31 @@ class Handler(S.Handler):
                 jsave("oauth.json", {"client_id": b["client_id"].strip(), "client_secret": b["client_secret"].strip()})
             return self._send(200, {"ok": True})
         return self._send(404, {"error": "not found"})
+
+    def _ask(self):
+        """Read-only questions to the PC (diag.py on the PC): {"what": "status"}, {"what": "file", "name": "gate-logs/x.log",
+        "lines": 200} or {"what": "api", "path": "/api/agent"}. Lets Claude read PC logs with no Claude session on the PC."""
+        try:
+            b = self._body(10_000)
+        except ValueError:
+            return self._send(400, {"error": "bad request"})
+        if b.get("what") not in ("status", "file", "api"):
+            return self._send(400, {"error": "what must be status, file or api"})
+        if not pc_online():
+            return self._send(503, {"error": "Your PC isn't connected right now.", "last_seen_s": int(time.time() - pc["at"]) if pc["at"] else None})
+        rid = secrets.token_urlsafe(12)
+        q = queue.Queue()
+        agent_reqs[rid] = q
+        try:
+            send_cmd({"type": "diag", "id": rid, "what": b["what"], "name": str(b.get("name", ""))[:300],
+                      "lines": b.get("lines") if isinstance(b.get("lines"), int) else 200, "path": str(b.get("path", ""))[:300]})
+            try:
+                a = q.get(timeout=45)
+            except queue.Empty:
+                return self._send(504, {"error": "Your PC didn't answer in time."})
+            return self._send(200, a.get("result") or {})
+        finally:
+            agent_reqs.pop(rid, None)
 
     def _agent(self, method):
         """/agent/... -> the Workshop Agent on the PC. Signed-in owner only; POSTs only from this site's own pages."""

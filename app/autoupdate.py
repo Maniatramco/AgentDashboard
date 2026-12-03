@@ -214,7 +214,7 @@ def update_dashboard(token):
         shutil.rmtree(os.path.dirname(top), ignore_errors=True)
         return f"dashboard: {want[:7]} does not start ({err}); kept {have[:7]}"
     backup = os.path.join(ROOT, f"dashboard-backup-{datetime.now():%Y%m%d-%H%M%S}")
-    shutil.copytree(HERE, backup, ignore=shutil.ignore_patterns("gate-logs", "__pycache__", "*.log"))
+    shutil.copytree(HERE, backup, ignore=shutil.ignore_patterns("gate-logs", "agent-logs", "__pycache__", "*.log"))
     shutil.copytree(new_app, HERE, dirs_exist_ok=True)
     pc_agent = os.path.join(top, "pc", "pc_agent.py")
     if os.path.exists(pc_agent):
