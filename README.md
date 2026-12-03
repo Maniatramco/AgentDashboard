@@ -93,10 +93,9 @@ If the VM is ever recreated it gets a new public IP, so the URL changes: update 
 `android/` is a tiny Trusted Web Activity: the Play app "Workshop" (`com.maniatramco.workshop`) opens
 the cloud dashboard full screen in Chrome, so sign-in and every dashboard change work without an app update.
 
-- **Build:** `.github/workflows/android-app.yml` runs on GitHub's free runners when `android/` changes
-  (or by hand) and publishes the **unsigned** bundle as a release `android-<versionCode>`.
-- **Sign:** with the private upload key (`workshop-upload.jks`, kept only in the project's private files, never in this repo):
-  `jarsigner -keystore workshop-upload.jks workshop-<code>-unsigned.aab upload`
+- **Build + publish:** `.github/workflows/android-app.yml` runs on GitHub's free runners. Pull requests only build; a merge to main that changes `android/` builds, signs and publishes to Play internal testing automatically.
+  Secrets are added once with `pc/Add-Workshop-Play-Secrets.ps1`.
+- **Upload key:** `workshop-upload.jks` is kept only in the project's private files and in the repo secret, never in the code.
 - **Full screen check:** the site serves `/.well-known/assetlinks.json` (from `app/static/assetlinks.json`, public).
   It must list the SHA-256 of the upload key **and** of Play's app signing key (Play Console > Test and release >
   App integrity). Without a match the app still works but shows a small address bar.

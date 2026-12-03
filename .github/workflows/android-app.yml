@@ -1,9 +1,12 @@
-name: Build Android app
+name: Android app (build + publish to Play)
 
-# Builds the Workshop Android app (a Trusted Web Activity that opens the cloud dashboard).
+# Workshop Android app (a Trusted Web Activity that opens the cloud dashboard).
+#  - Pull requests: build only (checks the app still compiles).
+#  - Merge to main that changes android/ (or a manual run): build, sign with the upload key,
+#    and publish to Google Play internal testing (tester list "Mani only").
 # Runs on GitHub's own runners: free for this public repo, and they already have the Android SDK.
-# The bundle is published UNSIGNED as a GitHub release asset; it is signed with the private
-# upload key outside GitHub (the key is never stored in this public repo or its secrets).
+# Secrets (set once with pc/Add-Workshop-Play-Secrets.ps1): WORKSHOP_UPLOAD_KEYSTORE_B64,
+# WORKSHOP_UPLOAD_PASSWORD, PLAY_SERVICE_ACCOUNT_JSON. Secrets never reach pull request runs from forks.
 on:
   push:
     branches: [main]
@@ -13,7 +16,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -34,14 +41,37 @@ jobs:
           CODE=$((100 + GITHUB_RUN_NUMBER))
           echo "CODE=$CODE" >> "$GITHUB_ENV"
           gradle -p android --no-daemon bundleRelease -PversionCode=$CODE -PversionName=1.0.$CODE
-          cp android/app/build/outputs/bundle/release/app-release.aab workshop-$CODE-unsigned.aab
-          ls -l workshop-*.aab
+          cp android/app/build/outputs/bundle/release/app-release.aab workshop.aab
+          echo "versionCode=$CODE"
 
-      - name: Publish the unsigned bundle as a release
+      - name: Sign with the upload key
+        if: github.event_name != 'pull_request'
         env:
-          GH_TOKEN: ${{ github.token }}
+          KEYSTORE_B64: ${{ secrets.WORKSHOP_UPLOAD_KEYSTORE_B64 }}
+          KEY_PASSWORD: ${{ secrets.WORKSHOP_UPLOAD_PASSWORD }}
         run: |
-          gh release create "android-$CODE" workshop-$CODE-unsigned.aab \
-            --title "Workshop Android $CODE (unsigned)" \
-            --notes "Unsigned bundle. Sign with the upload key, then upload to Play (internal testing)." \
-            --prerelease
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Upload key secrets are missing. Run pc/Add-Workshop-Play-Secrets.ps1 once on the PC."; exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          jarsigner -keystore "$RUNNER_TEMP/upload.jks" -storepass:env KEY_PASSWORD \
+            -digestalg SHA-256 -sigalg SHA256withRSA workshop.aab upload
+          jarsigner -verify workshop.aab | tail -1
+          rm -f "$RUNNER_TEMP/upload.jks"
+
+      - name: Publish to Google Play (internal testing)
+        if: github.event_name != 'pull_request'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.maniatramco.workshop
+          releaseFiles: workshop.aab
+          releaseName: ${{ env.CODE }} (1.0.${{ env.CODE }})
+          track: internal
+          status: completed
+
+      - name: Install link
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "versionCode=$CODE track=internal"
+          echo "tester_url=https://play.google.com/apps/internaltest/4701722155597117903" | tee -a "$GITHUB_STEP_SUMMARY"
