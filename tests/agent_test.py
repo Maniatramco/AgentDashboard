@@ -42,6 +42,7 @@ class FakeGH:
     def __init__(self):
         self.issues, self.events, self.comments, self.review_comments = {}, [], [], []
         self.workflows = set()   # workflow paths still on main
+        self.removed_at = None   # when the workflow was removed from main
         self.sent = []
 
     def get(self, path, token, accept=None):
@@ -57,6 +58,8 @@ class FakeGH:
             return list(self.review_comments)
         if "/issues/" in path:
             return self.issues[int(path.rsplit("/", 1)[1])]
+        if "/commits?path=" in path:
+            return [{"commit": {"committer": {"date": self.removed_at}}}] if self.removed_at else []
         if "/pulls?state=all" in path or "matching-refs" in path:
             return []
         raise AssertionError("unexpected GET " + path)
@@ -116,8 +119,17 @@ class AgentTests(unittest.TestCase):
         self.st["cursor"].clear()
         self.gh.issues[7] = issue()
         self.assertEqual(self.poll(), [])
+        self.assertEqual(self.st["jobs"], [])
         self.gh.issues[8] = issue(8, created=iso(datetime.now(timezone.utc) + timedelta(seconds=30)))
         self.assertEqual(self.poll(), [("plan", 8)])
+
+    def test_first_poll_picks_up_issues_since_switch(self):
+        # the workflow was removed 10 minutes ago; an issue opened 5 minutes ago (before the first poll) is handled
+        self.st["cursor"].clear()
+        self.gh.removed_at = iso(NOW - timedelta(minutes=10))
+        self.gh.issues[7] = issue(created=iso(NOW - timedelta(minutes=5)))
+        self.gh.issues[6] = issue(6, created=iso(NOW - timedelta(minutes=20)))   # Actions handled this one
+        self.assertEqual(self.poll(), [("plan", 7)])
 
     def test_new_issue_plans_once(self):
         self.gh.issues[7] = issue(created=LATER)
@@ -213,6 +225,31 @@ class AgentTests(unittest.TestCase):
         t = A.live_tasks()[0]
         self.assertEqual((t["label"], t["tstage"], t["status"], t["claude_now"]), ("Opening PR", 4, "in_progress", True))
         self.assertTrue(t["agent"])
+
+    def test_wsl_args_have_no_empty_or_multiline_values(self):
+        seen = {}
+
+        class P:
+            stdin = type("I", (), {"write": lambda *a: None, "close": lambda *a: None})()
+            stdout = iter([b'{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'])
+            def wait(self): return 0
+            def kill(self): pass
+
+        def fake_popen(cmd, **kw):
+            seen["cmd"], seen["env"] = cmd, kw["env"]
+            return P()
+        real = A.subprocess.Popen
+        A.subprocess.Popen = fake_popen
+        try:
+            j = A._job("little-kitchen", 32, "plan", "T", "x")
+            code, raw = A.wsl_stream(j, "prompt", "tok")
+        finally:
+            A.subprocess.Popen = real
+        args = seen["cmd"][seen["cmd"].index("agent") + 1:]
+        self.assertTrue(all(a and "\n" not in a for a in args), args)
+        self.assertNotIn("AGENT_TOOLS", seen["env"])
+        self.assertIn("Bash(gh issue view:*)", args[-1])
+        self.assertEqual(code, 0)
 
     def test_result_of(self):
         ok, _ = A.result_of(['{"type":"result","subtype":"success","is_error":false,"result":"done"}'])

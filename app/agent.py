@@ -250,6 +250,23 @@ def branch_built(repo, n, token):
     return False
 
 
+def switched_at(repo, token):
+    """When the repo's Claude workflow was removed from the default branch (newest commit touching it),
+    clamped to the last hour; now if unknown."""
+    floor, best = _now() - timedelta(hours=1), None
+    for path in WORKFLOWS.values():
+        try:
+            cs = S.gh_get(f"repos/{gate.full(repo)}/commits?path={path}&per_page=1", token)
+            t = S.parse_time(cs[0]["commit"]["committer"]["date"]) if cs else None
+        except Exception:  # noqa: BLE001
+            t = None
+        if t and (best is None or t > best):
+            best = t
+    if best is None:
+        return _iso(_now())
+    return _iso(max(best, floor))
+
+
 def _running_window(st, repo, n, created_at):
     """A comment by the dashboard's own account made while a job ran on this issue (Claude's own words)."""
     for j in st["jobs"]:
@@ -274,13 +291,14 @@ def poll_repo(repo, st, token):
     do_issue, do_mention = active(repo, "issue", token), active(repo, "mention", token)
     if not (do_issue or do_mention):
         return
-    first = repo not in st["cursor"]
-    cursor = st["cursor"].get(repo) or _iso(_now())
     poll_start = _now()
+    if repo not in st["cursor"]:
+        # first time this repo is ours: start when GitHub Actions stopped handling it (the commit that removed
+        # the workflow), so activity in between isn't lost; never earlier than 1 hour ago
+        st["cursor"][repo] = switched_at(repo, token)
+    cursor = st["cursor"][repo]
     since = _iso(datetime.strptime(cursor, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) - timedelta(minutes=5))
     st["cursor"][repo] = _iso(poll_start)
-    if first:
-        return   # start from now: never replay old activity
     seen = st["seen"]
     me = my_login(token)
     plan_mode = S.plan_mode_for(repo) if repo in S.REPOS else "on"
@@ -491,7 +509,7 @@ Reply with `gh {'pr' if j.get('is_pr') else 'issue'} comment {n}`.
 # $1 owner/name, $2 job id, $3 kind, $4 PR number or "" ; prompt on stdin. Tokens in GATE_TOKEN / GH_TOKEN.
 AGENT_SCRIPT = r'''
 set -uo pipefail
-FULL="$1"; JOB="$2"; KIND="$3"; PRN="$4"; MODEL="$5"; TURNS="$6"; REPO="${FULL//\//__}"
+FULL="$1"; JOB="$2"; KIND="$3"; PRN="${4#-}"; MODEL="${5#-}"; TURNS="$6"; REPO="${FULL//\//__}"   # "-" = empty
 ROOT="$HOME/workshop-agent"; SRC="$ROOT/src/$REPO"; WT="$ROOT/wt/$REPO"
 if [ -z "${JAVA_HOME:-}" ]; then
   for d in "$HOME"/actions-runners/*/_work/_tool/Java_Temurin-Hotspot_jdk/21*/x64 /usr/lib/jvm/java-21-openjdk-amd64 /usr/lib/jvm/java-17-openjdk-amd64; do
@@ -530,8 +548,7 @@ CLAUDE=$(command -v claude || echo "npx -y @anthropic-ai/claude-code")
 unset ANTHROPIC_API_KEY
 ARGS=(-p --output-format stream-json --verbose --max-turns "$TURNS")
 [ -n "$MODEL" ] && ARGS+=(--model "$MODEL")
-IFS=$'\n' read -r -d '' -a TOOLS <<< "$AGENT_TOOLS"
-CLAUDE_CODE_OAUTH_TOKEN="$TOK" $CLAUDE "${ARGS[@]}" --allowedTools "${TOOLS[@]}"
+CLAUDE_CODE_OAUTH_TOKEN="$TOK" $CLAUDE "${ARGS[@]}" --allowedTools "$7"
 '''
 
 
@@ -577,13 +594,15 @@ def result_of(lines):
 def wsl_stream(j, prompt, token):
     """Run AGENT_SCRIPT in WSL, writing a timestamped log as it goes. Returns (exit code, raw output lines)."""
     tools = READ_TOOLS if j["kind"] == "plan" else WRITE_TOOLS
-    env_extra = {"GATE_TOKEN": token, "AGENT_TOOLS": "\n".join(tools)}
+    env_extra = {"GATE_TOKEN": token}   # no newlines in env vars: WSLENV can't carry them
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         env_extra["CLAUDE_CODE_OAUTH_TOKEN"] = os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
     env = dict(os.environ, **env_extra)
     env["WSLENV"] = ":".join([os.environ.get("WSLENV", "")] + [f"{k}/u" for k in env_extra]).strip(":")
-    args = [gate.full(j["repo"]), j["id"], j["kind"], str(j["number"]) if j.get("is_pr") else "", j.get("model") or "",
-            str(MAX_TURNS[j["kind"]])]
+    # wsl.exe rejects some arguments (Wsl/Service/E_INVALIDARG): no empty strings, no newlines
+    args = [gate.full(j["repo"]), j["id"], j["kind"], str(j["number"]) if j.get("is_pr") else "-", j.get("model") or "-",
+            str(MAX_TURNS[j["kind"]]), ",".join(tools)]
+    assert all(a and "\n" not in a for a in args)
     raw = []
     p = subprocess.Popen(["wsl.exe", "-d", S.DISTRO, "--exec", "bash", "-c", AGENT_SCRIPT, "agent", *args],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
@@ -646,6 +665,8 @@ def run_job(j, st, token):
         j.update(status="done", result=text[:500])
     else:
         why = ("Claude is not set up on the PC (no Claude token)" if "NO_CLAUDE_TOKEN" in " ".join(errs)
+               else "WSL refused to start the job (" + next((l.strip() for l in raw if "Error code:" in l), "wsl.exe error") + ")"
+               if code in (-1, 4294967295)
                else errs[0] if errs else "timed out" if code == 124
                else "could not check out the repo in WSL" if code in (90, 91, 92)
                else (text[:200] or f"Claude stopped (exit {code})"))
