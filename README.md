@@ -48,6 +48,17 @@ Only changes under `app/` (or the workflow itself) trigger a deploy; README and 
 
 > The local copy on the PC (127.0.0.1:8765) is not updated by this repo. Copy `app/server.py` and `app/index.html` to `C:\Users\Laya\GitHubRunners\dashboard` if you want the PC to match.
 
+## Merge gate (no GitHub Actions)
+
+The dashboard only merges a PR when two checks are green on the PR's current commit. Both run on Mani's PC in WSL (`app/gate.py`, started by `server.py`), not in GitHub Actions:
+
+- **ci-ok**: checks out the commit in `~/workshop-gate` and runs the app's build and tests. Capacitor apps: npm ci, lint/typecheck/test if present, build, `cap sync android`, `gradlew assembleDebug`. Flutter: pub get, analyze, test, `build apk --debug`. It fails if the PR changes signing files or `.workshop/`. A repo can have its own recipe in `.workshop/gate.sh`, read from main so a PR can't change its own gate.
+- **ai-review**: Claude Code (`claude -p`, read-only tools) reviews the diff and returns a pass/block verdict. It blocks on any verified critical or high issue, and no verdict counts as a block.
+
+Results are posted to GitHub as commit statuses, so they show on the PR on GitHub too. The PC checks open PRs every minute, one at a time, and also runs ci-ok on the latest commit of main. If main has moved on, the Merge button first updates the PR with main and waits for fresh checks, then merges with the exact commit pinned. Logs: `app/gate-logs/`.
+
+Setup on the PC: Claude Code in WSL (`npm i -g @anthropic-ai/claude-code`, or it falls back to npx), and the Max token from `claude setup-token` in `~/.workshop/claude-token` in WSL (or `CLAUDE_CODE_OAUTH_TOKEN` in Windows). Turn the gate off with `WORKSHOP_GATE=0`.
+
 ## Sign-in and security
 
 - Sign-in is a GitHub OAuth app called **Workshop dashboard** (GitHub → Settings → Developer settings → OAuth Apps). Callback: `https://130-210-33-235.sslip.io/oauth/callback`. Anyone other than `Maniatramco` gets "This workshop is private."
@@ -87,3 +98,16 @@ Re-run the setup only if you make a new client secret. The agent log is `C:\User
 | Site down after a VM restart | Services start automatically. In Cloud Shell: `ssh -i ~/.ssh/workshop ubuntu@130.210.33.235 'systemctl status workshop caddy'`. |
 
 If the VM is ever recreated it gets a new public IP, so the URL changes: update `SITE` in `deploy.yml`, the OAuth app URLs and `url` in the PC's `cloud.json`.
+
+## Android app (Google Play, private)
+
+`android/` is a tiny Trusted Web Activity: the Play app "Workshop" (`com.maniatramco.workshop`) opens
+the cloud dashboard full screen in Chrome, so sign-in and every dashboard change work without an app update.
+
+- **Build + publish:** `.github/workflows/android-app.yml` runs on GitHub's free runners. Pull requests only build; a merge to main that changes `android/` builds, signs and publishes to Play internal testing automatically.
+  Secrets are added once with `pc/Add-Workshop-Play-Secrets.ps1`.
+- **Upload key:** `workshop-upload.jks` is kept only in the project's private files and in the repo secret, never in the code.
+- **Full screen check:** the site serves `/.well-known/assetlinks.json` (from `app/static/assetlinks.json`, public).
+  It must list the SHA-256 of the upload key **and** of Play's app signing key (Play Console > Test and release >
+  App integrity). Without a match the app still works but shows a small address bar.
+- **New address:** if the VM's IP (and so the sslip.io address) changes, build with `-PsiteHost=<new host>`.

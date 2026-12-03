@@ -330,6 +330,13 @@ class Handler(S.Handler):
     def do_GET(self):
         if self.path.startswith("/pc/"):
             return self._pc("GET")
+        if self.path.split("?")[0] == "/.well-known/assetlinks.json":
+            # Public on purpose: lets the Android app (Trusted Web Activity) open the site full screen.
+            try:
+                with open(os.path.join(HERE, "static", "assetlinks.json"), "rb") as f:
+                    return self._send(200, f.read(), "application/json")
+            except OSError:
+                return self._send(404, {"error": "not found"})
         r = self._login_routes()
         if r is not None or self.path.split("?")[0] in ("/login", "/login/start", "/oauth/callback", "/logout"):
             return r
