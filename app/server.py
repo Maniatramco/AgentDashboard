@@ -1069,6 +1069,13 @@ def release_stage(jobs, status, conclusion):
     failed = next((st for st in steps if st.get("conclusion") == "failure"), None)
     if failed:
         return bucket(failed["name"]), failed["name"], True
+    if status == "completed" and conclusion not in (None, "success", "skipped", "neutral"):
+        # cancelled or timed out (e.g. the runner was stopped mid-build): stay on the step it stopped at,
+        # never "Done". Post-job clean-up steps run anyway, so they don't count.
+        real = [st for st in steps if not st["name"].lower().startswith(("post ", "complete", "set up job", "remove the signing"))]
+        stopped = next((st for st in real if st.get("conclusion") in ("cancelled", "timed_out")), None) \
+            or next((st for st in reversed(real) if st.get("status") == "completed" and st.get("conclusion") != "skipped"), None)
+        return (bucket(stopped["name"]) if stopped else 0), (stopped["name"] if stopped else conclusion), True
     if status == "completed":
         return 6, "Done", False
     cur = next((st for st in steps if st.get("status") == "in_progress"), None)
