@@ -401,6 +401,19 @@
   .chk input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--ink); flex: none; }
   .chk > span { display: grid; gap: 2px; } .chk .muted { font-size: 12.5px; }
   .chk.off { opacity: .6; }
+  .pm-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .pm-row .seg button { padding: 6px 12px; }
+  .pm-row .gh { font-size: 12px; color: var(--muted); }
+  .nt-hint { font-size: 13px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--warn) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--line)); }
+  .stp.cur.stale { color: var(--muted); }
+  .stp.cur.stale::before { background: var(--line-2); animation: none; }
+  .tdetail.stale::before { background: var(--muted); }
+  .rchip.stale .doing { color: var(--muted); }
+  .tdetail .ev { color: var(--muted); font-size: 12px; }
+  .tdetail .ev.stale { color: var(--muted); font-style: italic; }
+  .others { margin-top: 6px; font-size: 12.5px; }
+  .others summary { cursor: pointer; color: var(--muted); }
+  .others li { margin: 3px 0; }
   .approvals { border: 2px solid color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 7%, var(--surface)); }
   .approvals .phead { flex-wrap: wrap; }
   .approvals .phead .sub { flex-basis: 100%; }
@@ -864,6 +877,7 @@
       <div><label class="nt-label" for="ntText">Details <span class="muted" style="font-weight:400">(what should happen, where, anything to avoid)</span></label>
         <textarea class="field" id="ntText" placeholder="The more specific, the better the result. Mention the screen, the button, the words to use."></textarea></div>
       <div><span class="nt-label">Model <span class="muted" style="font-weight:400">(default from Settings)</span></span><div class="apps models" id="ntModel"></div></div>
+      <div class="nt-hint hidden" id="ntPmHint"></div>
       <label class="chk" id="ntSkipRow"><input type="checkbox" id="ntSkip"> <span><b>Skip planning (tiny fix)</b><span class="muted" id="ntSkipHint">Off: Claude first posts a plan for you to approve, then builds.</span></span></label>
       <div id="ntLapi" class="note hidden">Lapi changes follow Lapi's approval rules: the pull request must pass the tests and checks locally before it is merged.</div>
       <div><span class="nt-label">Preview of the GitHub issue</span><div class="nt-preview" id="ntPreview"></div></div>
@@ -878,7 +892,11 @@
   <div class="nt-head"><h3>Settings</h3><p>Used for new tasks and for Start Claude. You can still change the model per task.</p></div>
   <div class="nt-body">
     <div><span class="nt-label">Default model</span><div class="apps models" id="setModel"></div></div>
-    <label class="chk"><input type="checkbox" id="setPlan"> <span><b>Plan first, then build</b><span class="muted">Claude posts a detailed plan on the issue and waits. It builds only after you press Approve &amp; build (or comment /approve).</span></span></label>
+    <div><span class="nt-label">Plan mode</span>
+      <p class="muted" style="margin:0 0 8px;font-size:13px">Claude always writes a plan first. <b>On</b>: it waits for your approval before building. <b>Off</b>: it builds right after the plan. Works for issues opened on GitHub too (repo variable <code>CLAUDE_PLAN_MODE</code>).</p>
+      <div class="pm-row"><b>All apps</b><div class="seg" id="pmGlobal"><button type="button" data-v="on">On</button><button type="button" data-v="off">Off</button></div></div>
+      <div id="pmApps"></div>
+    </div>
   </div>
   <div class="nt-foot"><span class="spacer"></span><button type="button" class="btn" id="setNo">Cancel</button><button type="button" class="btn primary" id="setYes">Save settings</button></div>
 </dialog>
@@ -1168,7 +1186,7 @@ function renderLists() {
   $('runnerList').innerHTML = s.runners.filter(r => inRepo(r.repo)).map(r => {
     const live = fr[r.name] || {};
     const isBusy = live.busy ?? r.busy, job = r.job;
-    const st = r.status !== 'online' ? pill('bad', 'Offline') : isBusy ? pill('run', live.claude ? 'Claude working' : 'Working') : pill('ok', 'Idle');
+    const st = r.status !== 'online' ? pill('bad', 'Offline') : isBusy ? (() => { const t = (lastFlows?.tasks || []).find(x => x.runner === r.name); const stx = t ? stageText(t) : null; return stx ? `<span title="${esc(stx.title)}">${pill(stx.stale ? 'idle' : 'run', stx.main + (stx.sub && !stx.stale && !stx.unknown ? ' · ' + stx.sub : ''))}</span>` : pill('run', 'Busy (no job details yet)'); })() : pill('ok', 'Idle');
     return `<div class="row rows-runner" data-r="${esc(r.repo)}" ${job ? `data-kind="run" data-repo="${esc(job.repo)}" data-id="${job.run_id}"` : `data-runner="${esc(r.name)}"`} tabindex="-1">
       <div><div class="title">${esc(r.name)}</div><div class="meta">${repo(r.repo)}</div></div>
       <div>${st}</div>
@@ -1201,6 +1219,17 @@ function renderPC() {
 }
 
 /* ---------------- live orchestration (2 s) ---------------- */
+// Every stage shown comes from evidence (a running step, a stage= line, or Claude's own tool call) with its time.
+function evAge(t) { return t && t.ev_at ? Math.max(0, Math.round((Date.now() - new Date(t.ev_at)) / 1000)) : null; }
+function stageText(t) {
+  // returns {main, sub, stale, unknown, title}
+  if (!t.track) return {main: t.label, sub: t.detail, stale: false, unknown: false, title: t.label};
+  const age = evAge(t), stale = age != null && age > (lastFlows?.stale_s || 60) && t.status !== 'completed';
+  const what = t.sub ? `${t.label} · ${t.sub}` : t.label;
+  if (age == null) return {main: 'Status unknown', sub: 'no evidence yet', stale: true, unknown: true, title: t.ev_src || 'No step, stage line or tool call seen yet'};
+  if (stale) return {main: 'Waiting for an update', sub: `last: ${what} ${dur(age)} ago`, stale: true, unknown: false, title: `Nothing new for ${dur(age)}. Last evidence: ${t.ev_src || '?'}`};
+  return {main: t.label, sub: `${t.sub || ''}${t.sub ? ' · ' : ''}${age}s ago`, stale: false, unknown: false, title: `From ${t.ev_src || '?'} at ${new Date(t.ev_at).toLocaleTimeString()}`};
+}
 function renderFlows(f) {
   lastFlows = f;
   const all = (f.tasks || []).filter(t => inRepo(t.repo));
@@ -1235,8 +1264,9 @@ function renderFlows(f) {
   $('pcNode').innerHTML = `<div class="nt">${f.wsl_up ? 'Ubuntu on your PC' : 'Ubuntu is stopped'}</div>
     ${working.length ? `<div class="runners-grid">${working.map(r => {
       const t = taskOf(r.name);
-      const doing = r.claude ? 'Claude is working' : r.browser ? 'Taking screenshots' : t ? t.label : 'Working';
-      return `<button class="rchip busy" data-r="${esc(r.repo)}" ${openAttr(t) || `data-runner="${esc(r.name)}"`} title="${esc(t ? (t.title || '') : '')}">
+      const stx = t ? stageText(t) : {main: 'Status unknown', sub: 'GitHub has not said which job', stale: true, title: 'PC: a job process is running'};
+      const doing = stx.sub && !stx.unknown ? `${stx.main} · ${stx.sub}` : stx.main;
+      return `<button class="rchip busy ${stx.stale ? 'stale' : ''}" data-r="${esc(r.repo)}" ${openAttr(t) || `data-runner="${esc(r.name)}"`} title="${esc(stx.title)}">
         <div class="rn">${esc(r.name)}</div>
         <div class="rs">${esc(r.repo)} ${t ? ref(t) : ''}</div>
         ${t && t.title ? `<div class="rt">${esc(t.title)}</div>` : ''}
@@ -1247,9 +1277,16 @@ function renderFlows(f) {
   const claudeNow = working.filter(r => r.claude);
   $('claudeNode').className = 'node big ' + (claudeNow.length ? 'hot' : 'dim');
   const ffKeep = $('claudeNode').querySelector('canvas.ff');
-  $('claudeNode').innerHTML = `<svg class="claude-mark" viewBox="0 0 100 100"><use href="#i-claude"/></svg><div class="nt">${claudeNow.length ? 'Claude is working' : 'Claude is resting'}</div>` + (claudeNow.length
-    ? claudeNow.map(r => { const t = taskOf(r.name);
-        return `<span class="cs-link" ${t && t.id ? `data-kind="session" data-repo="${esc(t.repo)}" data-id="${t.id}"` : ''} title="Open this Claude session"><b>${esc(r.name.replace('mani-pc-', ''))}</b> on ${t ? esc(t.repo) + ' ' + ref(t) : 'a job'}${t ? '<br><span class="muted">' + esc(t.detail) + '</span>' : ''}</span>`; }).join('')
+  const cTitle = () => {
+    if (!claudeNow.length) return (last?.snapshot?.items || []).some(i => (i.labels || []).includes('needs-approval')) ? 'Waiting for you' : 'Claude is resting';
+    const sts = claudeNow.map(r => taskOf(r.name)).filter(Boolean).map(stageText);
+    if (!sts.length) return 'Status unknown';
+    const mains = [...new Set(sts.map(x => x.main))];
+    return mains.length === 1 ? mains[0] : `${claudeNow.length} jobs: ${mains.join(', ')}`;
+  };
+  $('claudeNode').innerHTML = `<svg class="claude-mark" viewBox="0 0 100 100"><use href="#i-claude"/></svg><div class="nt" id="claudeTitle">${esc(cTitle())}</div>` + (claudeNow.length
+    ? claudeNow.map(r => { const t = taskOf(r.name), stx = t ? stageText(t) : null;
+        return `<span class="cs-link" ${t && t.id ? `data-kind="session" data-repo="${esc(t.repo)}" data-id="${t.id}"` : ''} title="${esc(stx ? stx.title : 'Open this Claude session')}"><b>${esc(r.name.replace('mani-pc-', ''))}</b> on ${t ? esc(t.repo) + ' ' + ref(t) : 'a job'}${stx ? '<br><span class="muted">' + esc(stx.sub || '') + '</span>' : ''}</span>`; }).join('')
     : '<div class="ns">wakes up when a job reaches the Claude step. Click to see the last session.</div>');
   if (ffKeep) $('claudeNode').prepend(ffKeep);
 
@@ -1268,19 +1305,22 @@ function renderFlows(f) {
     $('orchNote').textContent = '';
   } else {
     $('tasks').innerHTML = active.map(t => {
-      const steps = stages.map((s, i) => {
-        const cls = i < t.stage ? 'done' : i === t.stage ? (t.failed ? 'fail' : 'cur') : '';
-        return `<div class="stp ${cls}" title="${esc(i === t.stage ? t.label : s)}">${esc(i === t.stage ? t.label : (i === 3 && t.claude ? 'Claude' : s))}</div>`;
+      const stx = stageText(t);
+      const track = t.track || stages, at = t.track ? t.tstage : t.stage;
+      const steps = track.map((s, i) => {
+        const cls = i < at ? 'done' : i === at ? (t.failed ? 'fail' : stx.stale ? 'cur stale' : 'cur') : '';
+        return `<div class="stp ${cls}" data-step="${esc(s)}" title="${esc(i === at ? stx.title : s)}">${esc(i === at ? stx.main : s)}</div>`;
       }).join('');
+      const others = (t.others || []).length ? `<details class="others" onclick="event.stopPropagation()"><summary>+${t.others.length} ${t.others.length === 1 ? 'other run' : 'other runs'} for this ${t.link ? esc(t.link.kind.toLowerCase()) : 'task'}</summary><ul>${t.others.map(o => `<li>${esc(o.workflow)} · ${esc(o.status === 'in_progress' ? (o.runner ? 'running on ' + o.runner : 'starting') : o.status)} · ${esc(o.trigger || '')} ${o.url ? `<a href="${esc(o.url)}" target="_blank" rel="noopener">GitHub</a>` : ''}</li>`).join('')}</ul></details>` : '';
       return `<div class="task" data-r="${esc(t.repo)}" ${openAttr(t)} title="Open details">
         <div><div class="tt">${t.link ? esc(t.link.kind) + ' #' + t.link.number + ' ' : ''}${esc(t.title || t.workflow)}</div>
           <div class="tm">${repo(t.repo)}<span>${esc(t.workflow)}</span>${t.trigger && t.trigger.toLowerCase() !== (t.workflow || '').toLowerCase() ? `<span>${esc(t.trigger)}</span>` : ''}
           <span>${t.runner ? '<b>' + esc(t.runner) + '</b>' : 'waiting for a worker'}</span>
           ${t.running_s != null ? '<span class="num" data-since="' + new Date(Date.now() - t.running_s * 1000).toISOString() + '">' + dur(t.running_s) + '</span>' : ''}
-          ${t.gh_delayed ? pill('warn', 'GitHub delayed') : ''}
+          ${t.gh_delayed ? pill('warn', 'GitHub lagging') : ''}${t.duplicate ? pill('bad', 'duplicate run') : ''}
           ${t.claude && t.id ? `<a href="#" data-kind="session" data-repo="${esc(t.repo)}" data-id="${t.id}" style="font-weight:600;color:#D97757">Claude session</a>` : ''}</div></div>
         <div class="stepper">${steps}</div>
-        <div class="tdetail">${esc(t.detail)}</div></div>`;
+        <div class="tdetail ${stx.stale ? 'stale' : ''}" title="${esc(stx.title)}">${t.track ? `<b>${esc(stx.main)}</b> <span class="ev ${stx.stale ? 'stale' : ''}">${esc(stx.sub || '')}</span>` : esc(t.detail)}${others}</div></div>`;
     }).join('');
     $('orchNote').textContent = `${active.length} job${active.length > 1 ? 's' : ''} · checked ${new Date(f.checked_at || Date.now()).toLocaleTimeString()}`;
   }
@@ -1592,7 +1632,8 @@ function renderActions(d) {
   if ($('startClaudeBtn')) $('startClaudeBtn').onclick = async () => {
     const has = (d.labels || []).includes('claude'), approved = (d.labels || []).includes('approved');
     const cur_m = issueModel(d.labels) || SET.default_model;
-    const what = approved || !SET.plan_first ? 'Claude builds it on your PC and opens a pull request.'
+    const what = approved ? 'Claude builds it on your PC and opens a pull request.'
+      : pmOf(d.repo) === 'off' ? 'Claude writes a plan, then builds right away (plan mode is off for this app).'
       : 'Claude first posts a plan on the issue and waits for your approval, then builds it.';
     const ok = await ask(`Start Claude on #${d.number}?`, `<b>${esc(d.title)}</b><br>${has ? 'It already has the claude label, so it is removed and added again to start a new run.' : 'This adds the claude label.'} ${what}
       <div class="nt-label" style="margin-top:14px">Model</div><div class="apps models" id="scModel">${modelCards(cur_m)}</div>`, 'Start Claude');
@@ -1895,7 +1936,8 @@ const MODELS = [
   {id: 'opus', name: 'Opus', full: 'claude-opus-5-5', desc: 'Best for hard features. Slower.'},
   {id: 'sonnet', name: 'Sonnet', full: 'claude-sonnet-5-5', desc: 'Balanced. The default.'},
   {id: 'haiku', name: 'Haiku', full: 'claude-haiku-5-5', desc: 'Fastest. For small fixes.'}];
-var SET = {default_model: 'sonnet', plan_first: true};
+var SET = {default_model: 'sonnet', plan_mode: {global: 'on', apps: {}}, plan_mode_effective: {}};
+const pmOf = (r) => (SET.plan_mode_effective || {})[r] || 'on';
 const modelInfo = (id) => MODELS.find(m => m.id === id) || MODELS[1];
 function modelCards(sel) {
   return MODELS.map(m => `<button type="button" class="appbtn ${sel === m.id ? 'on' : ''}" data-m="${m.id}" aria-pressed="${sel === m.id}"><b>${m.name}${SET.default_model === m.id ? ' <span class="muted" style="font-weight:500">default</span>' : ''}</b><span>${esc(m.desc)}</span><i>${m.full}</i></button>`).join('');
@@ -1904,6 +1946,8 @@ function issueModel(labels) { const l = (labels || []).find(x => x.startsWith('m
 // Where an issue is in plan -> approve -> build -> PR
 function issueStage(i, items) {
   const L = i.labels || [];
+  const live = (lastFlows?.tasks || []).find(t => t.repo === i.repo && t.link && t.link.number === i.number && t.track);
+  if (live) return {k: live.label === 'Waiting for you' ? 'warn' : 'run', t: live.label === 'Planning' ? 'Planning' : live.label === 'Reviewing' ? 'Reviewing' : live.label === 'Waiting for you' ? 'Waiting for you' : 'Building', live: true};
   const pr = (items || []).find(p => p.kind === 'pr' && p.repo === i.repo && new RegExp(`^claude/issue-${i.number}(\\D|$)`).test(p.branch || ''));
   if (L.includes('needs-approval')) return {k: 'warn', t: 'Waiting for you'};
   if (pr) return {k: 'ok', t: 'PR ready', pr};
@@ -1915,7 +1959,8 @@ function stagePill(st) { return st ? `<span class="stage" data-stage="${esc(st.t
 function renderApprovals() {
   const s = last?.snapshot; if (!s) return;
   const items = s.items || [];
-  const wait = items.filter(i => i.kind === 'issue' && (i.labels || []).includes('needs-approval') && inRepo(i.repo));
+  const building = new Set((lastFlows?.tasks || []).filter(t => t.phase === 'build' && t.link).map(t => t.repo + '#' + t.link.number));
+  const wait = items.filter(i => i.kind === 'issue' && (i.labels || []).includes('needs-approval') && inRepo(i.repo) && !building.has(i.repo + '#' + i.number));
   $('apPanel').classList.toggle('hidden', !wait.length);
   $('apCount').textContent = wait.length;
   $('apList').innerHTML = wait.map(i => `<div class="row rows-ap" data-r="${esc(i.repo)}" data-kind="issue" data-repo="${esc(i.repo)}" data-id="${i.number}" data-tab="plan" tabindex="-1">
@@ -1924,20 +1969,47 @@ function renderApprovals() {
       <div><button class="btn sm primary" data-kind="issue" data-repo="${esc(i.repo)}" data-id="${i.number}" data-tab="plan">Review plan</button></div></div>`).join('');
 }
 
-function openSettings() {
+async function openSettings() {
   let m = SET.default_model;
-  const draw = () => { $('setModel').innerHTML = modelCards(m); };
+  const pm = {global: SET.plan_mode?.global || 'on', apps: {...(SET.plan_mode?.apps || {})}};
+  let gh = null;   // what GitHub really has (repo variable), loaded below
+  const eff = (r) => (pm.apps[r] === 'on' || pm.apps[r] === 'off') ? pm.apps[r] : pm.global;
+  const draw = () => {
+    $('setModel').innerHTML = modelCards(m);
+    $('pmGlobal').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === pm.global));
+    $('pmApps').innerHTML = REPOS.map(r => `<div class="pm-row" data-app="${r}"><div>${repo(r)}
+        <div class="gh">Now: ${eff(r) === 'on' ? 'waits for approval' : 'builds right after the plan'}${gh ? ' · GitHub variable: ' + (gh[r] == null ? 'not set (= on)' : esc(String(gh[r]))) : ''}</div></div>
+      <div class="seg">${['inherit', 'on', 'off'].map(v => `<button type="button" data-pm="${r}" data-v="${v}" class="${(pm.apps[r] || 'inherit') === v ? 'on' : ''}">${v === 'inherit' ? 'Inherit' : v === 'on' ? 'On' : 'Off'}</button>`).join('')}</div></div>`).join('');
+  };
   $('setModel').onclick = (e) => { const b = e.target.closest('[data-m]'); if (b) { m = b.dataset.m; draw(); } };
-  $('setPlan').checked = SET.plan_first !== false; draw();
+  $('pmGlobal').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) { pm.global = b.dataset.v; draw(); } };
+  $('pmApps').onclick = (e) => { const b = e.target.closest('[data-pm]'); if (b) { pm.apps[b.dataset.pm] = b.dataset.v; draw(); } };
+  draw();
   $('setNo').onclick = () => $('setDlg').close();
   $('setYes').onclick = async () => {
+    const changed = REPOS.filter(r => eff(r) !== pmOf(r));
+    if (changed.length) {
+      $('setDlg').close();
+      const lines = changed.map(r => `<li><b>Plan mode for ${esc(r)}: ${eff(r) === 'off' ? 'Off' : 'On'}.</b> ` + (eff(r) === 'off'
+          ? 'Claude will still write a plan for every task, but will start building without waiting for your approval.'
+          : 'Claude writes a plan and waits for your approval before building.')
+        + (r === 'Lapi' ? '<div class="note" style="margin-top:6px">Lapi rule: changing this sets a repository variable; only with Mani\'s say. Your click here is that say.</div>' : '') + '</li>').join('');
+      const ok = await ask('Change plan mode?', `<ul style="padding-left:18px;margin:0">${lines}</ul><div class="sub" style="margin-top:10px">This sets the repository variable <code>CLAUDE_PLAN_MODE</code> on GitHub for ${changed.length === 1 ? 'that app' : 'those apps'}, so issues opened on GitHub follow it too.</div>`, 'Change plan mode');
+      if (!ok) { $('setDlg').showModal(); return; }
+    }
     const r = await fetch('/api/settings', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'},
-      body: JSON.stringify({default_model: m, plan_first: $('setPlan').checked})});
+      body: JSON.stringify({default_model: m, plan_mode: pm})});
     const j = await r.json().catch(() => ({}));
-    if (r.ok && j.settings) { SET = j.settings; toast(`Saved. Default model: ${modelInfo(SET.default_model).name}. Plan first: ${SET.plan_first ? 'on' : 'off'}.`); $('setDlg').close(); }
-    else toast('Could not save settings', true);
+    if (r.ok && j.settings) {
+      SET = j.settings;
+      const bad = Object.entries(j.variables || {}).filter(([, v]) => !v.ok);
+      toast(bad.length ? `Saved, but GitHub refused the variable for ${bad.map(([k, v]) => k + ' (' + (v.message || 'error') + ')').join(', ')}`
+        : `Saved. Default model: ${modelInfo(SET.default_model).name}.${changed.length ? ' Plan mode updated on GitHub for ' + changed.join(', ') + '.' : ''}`, bad.length > 0);
+      $('setDlg').close();
+    } else toast('Could not save settings', true);
   };
   $('setDlg').showModal();
+  try { const g = await (await fetch('/api/settings', {cache: 'no-store'})).json(); gh = g.github || null; if ($('setDlg').open) draw(); } catch (e) { /* offline */ }
 }
 $('setBtn').onclick = openSettings;
 // model cards inside the Start Claude confirm
@@ -1963,7 +2035,8 @@ function planHtml(d) {
   const st = issueStage(d, last?.snapshot?.items) || (d.labels.includes('needs-approval') ? {k: 'warn', t: 'Waiting for you'} : null);
   const waiting = d.labels.includes('needs-approval'), approved = d.labels.includes('approved');
   const m = modelInfo(issueModel(d.labels) || SET.default_model);
-  let h = `<div class="facts">${stagePill(st)}${pill('idle', 'Model: ' + m.name, true)}${d.plan ? pill('idle', `Plan v${d.plan.version}, ${age(d.plan.created_at)} ago`, true) : ''}</div>`;
+  const auto = d.plan && /auto-approved: plan mode off/.test(d.plan.body || '');
+  let h = `<div class="facts">${auto ? stagePill({k: 'run', t: 'Planned · building now (plan mode off)'}) : stagePill(st)}${pill('idle', 'Model: ' + m.name, true)}${d.plan ? pill('idle', `Plan v${d.plan.version}, ${age(d.plan.created_at)} ago`, true) : ''}</div>`;
   if (!d.plan) return h + `<div class="allquiet">${icon('queue')}<div><b>${approved ? 'No plan: this task was approved without one' : 'No plan yet'}</b>${approved ? 'Claude builds from the issue text.' : 'Claude posts the plan here as a comment that starts with “## Task plan”. It usually takes a few minutes.'}</div></div>`;
   if (d.state === 'open') h += `<div class="plan-actions">
       <button class="btn primary" id="apApprove" ${approved && !waiting ? 'disabled' : ''}>${icon('check')}Approve &amp; build</button>
@@ -1997,17 +2070,17 @@ function ntRender() {
   $('ntApps').innerHTML = REPOS.map(r => `<button type="button" class="appbtn ${ntRepo === r ? 'on' : ''}" data-r="${r}" data-app="${r}"><b>${esc(r)}</b><span>${esc(APP_INFO[r])}</span></button>`).join('');
   document.querySelectorAll('#ntKind button').forEach(b => b.classList.toggle('on', b.dataset.k === ntKind));
   $('ntModel').innerHTML = modelCards(ntModel);
-  const planOff = !SET.plan_first;
-  $('ntSkip').disabled = planOff; if (planOff) $('ntSkip').checked = true;
-  $('ntSkipRow').classList.toggle('off', planOff);
-  $('ntSkipHint').textContent = planOff ? 'Planning is switched off in Settings, so Claude builds straight away.'
-    : $('ntSkip').checked ? 'On: no plan. Claude builds straight away. Use it only for tiny, obvious fixes.' : 'Off: Claude first posts a plan for you to approve, then builds.';
+  const planOff = ntRepo && pmOf(ntRepo) === 'off';
+  $('ntPmHint').classList.toggle('hidden', !planOff);
+  $('ntPmHint').innerHTML = planOff ? `<b>Plan mode is off for ${esc(ntRepo)}:</b> Claude writes a plan, then builds right away without waiting for you. <a href="#" id="ntToSettings">Settings</a>` : '';
+  $('ntSkipHint').textContent = $('ntSkip').checked ? 'On: no plan at all. Claude builds straight away. Use it only for tiny, obvious fixes.'
+    : planOff ? 'Off: Claude writes a plan and builds it right away.' : 'Off: Claude first posts a plan for you to approve, then builds.';
   $('ntLapi').classList.toggle('hidden', ntRepo !== 'Lapi');
   const t = $('ntTitle').value.trim(), d = $('ntText').value.trim(), skip = $('ntSkip').checked;
   $('ntPreview').innerHTML = `<div class="sub">${ntRepo ? repo(ntRepo) : '<span class="muted">Pick an app</span>'}</div>
     <div style="font-weight:700;margin:6px 0">${esc(t) || '<span class="muted">Title</span>'}</div>
     <div><b>Type:</b> ${esc(ntKind)}</div><div><b>Model:</b> ${esc(modelInfo(ntModel).name)} <span class="muted">(${esc(modelInfo(ntModel).full)})</span></div>
-    <div><b>Planning:</b> ${skip ? 'skipped (tiny fix)' : 'plan first, then build'}</div>
+    <div><b>Planning:</b> ${skip ? 'skipped (tiny fix)' : ntRepo && pmOf(ntRepo) === 'off' ? 'plan, then build right away (plan mode off)' : 'plan first, wait for your approval, then build'}</div>
     <div style="white-space:pre-wrap;margin-top:6px">${esc(d) || '<span class="muted">Details</span>'}</div>
     <div class="sub" style="margin-top:8px">Labels: <code>model:${esc(ntModel)}</code>${skip ? ' <code>approved</code>' : ''}</div>`;
 }
@@ -2019,6 +2092,7 @@ function openNewTask(prefRepo) {
 }
 $('ntModel').onclick = (e) => { const b = e.target.closest('[data-m]'); if (b) { ntModel = b.dataset.m; ntRender(); } };
 $('ntSkip').onchange = () => ntRender();
+document.addEventListener('click', e => { if (e.target.id === 'ntToSettings') { e.preventDefault(); $('newTask').close(); openSettings(); } });
 $('btnNew').onclick = () => openNewTask();
 $('ntApps').onclick = (e) => { const b = e.target.closest('[data-app]'); if (b) { ntRepo = b.dataset.app; ntRender(); } };
 $('ntKind').onclick = (e) => { const b = e.target.closest('[data-k]'); if (b) { ntKind = b.dataset.k; ntRender(); } };
@@ -2032,6 +2106,7 @@ $('ntSubmit').onclick = async () => {
   const skip = $('ntSkip').checked, mi = modelInfo(ntModel);
   const ok = await ask('Create this task on GitHub?', `${repo(ntRepo)} <b>${esc(title)}</b><br>Type: ${esc(ntKind)}<br>Model: <b>${esc(mi.name)}</b> <span class="muted">(${esc(mi.full)})</span><br><br>`
     + (skip ? 'It is opened as an issue by Maniatramco. Planning is skipped: Claude starts building straight away.'
+       : pmOf(ntRepo) === 'off' ? 'It is opened as an issue by Maniatramco. Plan mode is off for this app: Claude writes a plan, then builds right away without waiting for you.'
             : 'It is opened as an issue by Maniatramco. Claude first posts a detailed plan and waits for your approval. It shows up under <b>Waiting for your approval</b>.')
     + (ntRepo === 'Lapi' ? `<div class="note" style="margin-top:10px">Lapi changes follow Lapi's approval rules.</div>` : ''), 'Create task');
   if (!ok) { $('newTask').showModal(); return; }

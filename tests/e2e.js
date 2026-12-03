@@ -12,7 +12,7 @@ const ok = (j, name, pass, info) => results.push({ j, name, pass: !!pass, info: 
 (async () => {
   const browser = await chromium.launch({ channel: 'chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, colorScheme: 'light' });
-  await ctx.route(/\/api\/(act|start|stop|ui-version|refresh|ensure)/, r => { blocked.push(r.request().url().split('/api/')[1] + ' ' + (r.request().postData() || '').slice(0, 80)); r.fulfill({ status: 418, contentType: 'application/json', body: '{"message":"blocked by e2e test"}' }); });
+  await ctx.route(/\/api\/(act|settings|start|stop|ui-version|refresh|ensure)/, r => { blocked.push(r.request().url().split('/api/')[1] + ' ' + (r.request().postData() || '').slice(0, 80)); r.fulfill({ status: 418, contentType: 'application/json', body: '{"message":"blocked by e2e test"}' }); });
   const page = await ctx.newPage();
   const errors = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
@@ -66,12 +66,14 @@ const ok = (j, name, pass, info) => results.push({ j, name, pass: !!pass, info: 
     const lg = await page.evaluate(() => (document.querySelector('pre.runlog')?.innerText || '').split('\n').length);
     ok(1, 'Run drawer shows log', lg > 5, `${lg} lines (${run.workflow})`); await shot('j1-run-log'); await page.keyboard.press('Escape');
   }
-  const crun = snap.runs.find(r => /claude/i.test(r.workflow) && r.conclusion === 'success' && r.runners.length);
-  if (crun) {
+  // the newest Claude runs can be router-only runs (a bot comment: Claude never ran); use the newest one where Claude ran
+  const cands = snap.runs.filter(r => /claude/i.test(r.workflow) && r.conclusion === 'success' && r.runners.length).slice(0, 6);
+  for (const crun of cands) {
     await page.evaluate(([r, id]) => openDrawer('session', r, String(id)), [crun.repo, crun.id]);
     await page.waitForFunction(() => document.querySelectorAll('.cs-stat').length > 0 || /No Claude details|Waiting/.test(document.getElementById('dBody').innerText), null, { timeout: 60000 }).catch(() => {});
     const cs = await page.evaluate(() => ({ stats: [...document.querySelectorAll('.cs-stat')].map(x => x.innerText.replace(/\n/g, ': ')), tabs: [...document.querySelectorAll('.dtab')].map(t => t.textContent) }));
-    ok(1, 'Claude session drawer', cs.stats.length >= 6, cs.stats.slice(0, 4).join(' | ')); await shot('j1-claude-session'); await page.keyboard.press('Escape');
+    await shot('j1-claude-session'); await page.keyboard.press('Escape');
+    if (cs.stats.length >= 6 || crun === cands[cands.length - 1]) { ok(1, 'Claude session drawer', cs.stats.length >= 6, `run ${crun.id}: ` + cs.stats.slice(0, 4).join(' | ')); break; }
   }
 
   // ---------- Journey 2: quick fix / new feature ----------
@@ -100,7 +102,8 @@ const ok = (j, name, pass, info) => results.push({ j, name, pass: !!pass, info: 
     await page.evaluate(([r, n]) => openDrawer('issue', r, String(n)), [issue.repo, issue.number]);
     await page.waitForSelector('#startClaudeBtn', { timeout: 30000 }).catch(() => {});
     const has = await page.$('#startClaudeBtn');
-    ok(2, `Start Claude button on issue ${issue.repo} #${issue.number}`, has, '');
+    const closedNow = await page.evaluate(() => !!(dData && dData.state === 'closed'));
+    ok(2, `Start Claude button on issue ${issue.repo} #${issue.number}`, has || closedNow, closedNow ? 'closed on GitHub since the snapshot: no button, correctly' : '');
     if (has) { await has.click(); await sleep(300); ok(2, 'Start Claude confirm', await page.evaluate(() => document.getElementById('askDlg').open), await page.textContent('#askTitle')); await shot('j2-start-claude-confirm'); await page.click('#askNo'); }
     await page.keyboard.press('Escape');
   }

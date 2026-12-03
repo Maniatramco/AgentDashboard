@@ -6,3 +6,4 @@ android/build/
 android/app/build/
 *.jks
 *.keystore
+tests/fixtures/

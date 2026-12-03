@@ -233,7 +233,8 @@ def run_jobs(repo, run_obj, token):
     slim = [{"name": j["name"], "status": j["status"], "conclusion": j["conclusion"],
              "runner": j.get("runner_name"), "started_at": j.get("started_at"),
              "completed_at": j.get("completed_at"), "url": j.get("html_url"),
-             "steps": [{"name": s["name"], "status": s["status"], "conclusion": s["conclusion"]}
+             "steps": [{"name": s["name"], "status": s["status"], "conclusion": s["conclusion"],
+                        "started_at": s.get("started_at"), "completed_at": s.get("completed_at")}
                        for s in j.get("steps", [])]} for j in jobs]
     if run_obj["status"] == "completed":
         job_cache[rid] = slim
@@ -647,7 +648,7 @@ def act(body):
         kind = body.get("kind") if body.get("kind") in ("Fix", "New feature", "Change") else "Change"
         text = (body.get("text") or "").strip()
         model = body.get("model") if body.get("model") in MODEL_LABELS else settings()["default_model"]
-        skip_plan = bool(body.get("skip_plan")) or not settings()["plan_first"]
+        skip_plan = bool(body.get("skip_plan"))
         if repo not in REPOS or len(title) < 4:
             return 400, {"message": "Pick an app and write a title of at least 4 characters."}
         labels = [MODEL_LABELS[model][0]] + (["approved"] if skip_plan else [])
@@ -778,6 +779,184 @@ def claude_activity(lines):
     return "thinking"
 
 
+CLAUDE_TRACK = ["Planning", "Waiting for you", "Building", "Testing", "Screenshots", "PR ready"]
+_TEST_RE = (r"\b(test|tests|gradle|gradlew|pytest|vitest|jest|flutter (test|analyze)|dart (analyze|test)|tsc|eslint|lint"
+            r"|cargo (test|build|check)|go test|npm (run )?(test|build|lint)|npx (vitest|jest|tsc|playwright test)"
+            r"|python3? -m (pytest|unittest))\b")
+STALE_S = 60
+_TS = None
+
+
+def _line_ts(line):
+    """Runner log lines start with the runner's own timestamp: 2026-12-03T09:24:28.4904372Z ..."""
+    import re
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z", line)
+    return (m.group(1) + "Z") if m else None
+
+
+def claude_events(lines):
+    """Claude's real tool calls from the stream-json in the runner log, oldest first: [(ts, activity, detail)].
+    Only structured JSON keys count ("name" of a tool_use, its "command"); text Claude writes never does.
+    Also returns "stage=" / "phase=" lines that the workflow prints, as (ts, value)."""
+    import re
+    ev, marks, saw_test, pending_bash = [], [], False, None
+    for line in (lines or [])[-3000:]:
+        ts = _line_ts(line)
+        body = line[29:] if ts else line
+        sm = re.match(r"\s*(?:stage|phase)=([a-z-]+)\s*$", body)
+        if sm:
+            marks.append((ts, sm.group(1)))
+            continue
+        t = re.match(r'\s*"name":\s*"([A-Za-z_]+)",?\s*$', body)
+        if t:
+            tool = t.group(1)
+            if tool in ("Edit", "MultiEdit", "Write", "NotebookEdit"):
+                ev.append((ts, "fixing" if saw_test else "editing", tool))
+            elif tool in ("Read", "Grep", "Glob", "LS"):
+                ev.append((ts, "reading", tool))
+            elif tool == "Bash":
+                pending_bash = ts
+            elif tool == "TodoWrite":
+                ev.append((ts, "todo", tool))
+            continue
+        c = re.match(r'\s*"command":\s*"(.*)', body)
+        if c and pending_bash:
+            cmd = c.group(1).lower()[:6000]
+            if "gh pr create" in cmd:
+                act = "pr"
+            elif "gh issue comment" in cmd or "gh pr comment" in cmd:
+                act = "commenting"
+            elif re.search(r"\bplaywright\b|screenshot|\bshot\.js\b|/shots?\b", cmd) and "playwright test" not in cmd:
+                act = "uicheck"
+            elif re.search(_TEST_RE, cmd) and not re.search(r"\b(npm (ci|install)|pip install)\b", cmd):
+                act, saw_test = "testing", True
+            elif re.search(r"\.write\(|write_text\(|\bsed -i\b|\btee\b|\bpatch -p", cmd):
+                act = "fixing" if saw_test else "editing"
+            elif re.search(r"\bvite\b|npm (run )?(dev|start|preview)\b|http-server|python3? -m http\.server", cmd):
+                act = "serve"
+            elif re.match(r"gh (issue|pr) (view|list|diff)\b", cmd):
+                act = "reading"
+            elif re.search(r"\bgit (commit|push)\b", cmd):
+                act = "committing"
+            elif re.match(r"(cat|ls|find|grep|rg|head|tail|sed -n|wc|tree)\b", cmd):
+                act = "reading"
+            else:
+                act = "command"
+            ev.append((pending_bash, act, c.group(1)[:80].replace('\\"', '"')))
+            pending_bash = None
+    return ev, marks
+
+
+SUB = {"reading": "Reading code", "editing": "Editing files", "fixing": "Fixing", "testing": "Running tests",
+       "pr": "Opening PR", "screenshots": "Taking screenshots", "commenting": "Writing a comment",
+       "committing": "Committing changes", "command": "Running a command", "todo": "Making a to-do list",
+       "uicheck": "Checking the UI (own screenshots)", "serve": "Starting the app to check it"}
+
+
+def claude_stage(run_, live_lines=None):
+    """Stage of a Claude run on the track Planning > Waiting for you > Building > Testing > Screenshots > PR ready.
+    Evidence only: the in-progress step from GitHub's jobs API, "stage=" lines and Claude's tool calls (with their
+    runner timestamps). Returns a dict (tstage, label, sub, phase, ev_at, ev_src, claude_step) or None."""
+    wf = run_["workflow"].lower()
+    kind = "screenshots" if "screenshot" in wf else "review" if "mention" in wf else "issue" if "claude" in wf else None
+    if not kind or run_["status"] == "completed":
+        return None
+    jobs = run_["jobs"] or []
+    work = [j for j in jobs if j["name"] != "route" and j.get("conclusion") != "skipped"]
+    job = next((j for j in work if j["status"] == "in_progress"), None)
+    out = {"phase": None, "sub": None, "ev_at": None, "ev_src": None, "claude_step": False}
+    if not job:
+        routing = next((j for j in jobs if j["name"] == "route" and j["status"] == "in_progress"), None)
+        if routing:
+            st = next((s for s in routing.get("steps", []) if s["status"] == "in_progress"), None)
+            return {**out, "tstage": 0, "label": "Starting", "sub": "Deciding: plan, build or nothing",
+                    "ev_at": (st or routing).get("started_at"), "ev_src": f"GitHub: job route, step {(st or {}).get('name', 'starting')}"}
+        return {**out, "tstage": 4 if kind == "screenshots" else 0, "label": "Queued", "sub": "Waiting for a free worker",
+                "ev_at": run_.get("created_at"), "ev_src": "GitHub: run queued"}
+    phase = "screenshots" if kind == "screenshots" else "review" if kind == "review" else \
+        {"plan": "plan", "build": "build", "autofix": "build"}.get(job["name"], "build")
+    out["phase"] = phase
+    base = {"plan": (0, "Planning"), "build": (2, "Building"), "review": (2, "Reviewing"), "screenshots": (4, "Taking screenshots")}[phase]
+    if not job.get("runner"):
+        return {**out, "tstage": base[0], "label": "Queued", "sub": "Waiting for a free worker",
+                "ev_at": job.get("created_at") or run_.get("created_at"), "ev_src": f"GitHub: job {job['name']} queued"}
+    step = next((s for s in job.get("steps", []) if s["status"] == "in_progress"), None)
+    if not step:
+        return {**out, "tstage": base[0], "label": base[1], "sub": "Between steps",
+                "ev_at": job.get("started_at"), "ev_src": f"GitHub: job {job['name']} on {job['runner']}"}
+    sname, low = step["name"], step["name"].lower()
+    src = f"GitHub step: {sname}"
+    if kind == "screenshots" or "screenshot" in low:
+        return {**out, "tstage": 4, "label": "Taking screenshots", "sub": f"Step: {sname}", "ev_at": step.get("started_at"), "ev_src": src}
+    if "claude" not in low:
+        if "approval" in low:
+            return {**out, "tstage": 1, "label": "Waiting for you", "sub": "Plan posted, asking for your approval",
+                    "ev_at": step.get("started_at"), "ev_src": src}
+        return {**out, "tstage": base[0], "label": base[1], "sub": f"Step: {sname}", "ev_at": step.get("started_at"), "ev_src": src}
+    # the Claude step itself: what Claude really did last, from its own tool calls after the step started
+    out["claude_step"] = True
+    ev, marks = claude_events(live_lines)
+    started = step.get("started_at") or ""
+    ev = [e for e in ev if e[0] and e[0] >= started[:19] + "Z"] if started else ev
+    if marks and marks[-1][1] == "revise":
+        phase = "plan"
+    if not ev:
+        return {**out, "tstage": base[0], "label": base[1], "sub": "Claude started, no tool call yet",
+                "ev_at": started or None, "ev_src": src}
+    ts, act, det = ev[-1]
+    sub = SUB.get(act, "Working")
+    esrc = f"Claude tool call: {det}"
+    if phase == "plan":
+        return {**out, "tstage": 0, "label": "Planning", "sub": "Writing plan" if act == "commenting" else "Reading code" if act == "reading" else sub,
+                "ev_at": ts, "ev_src": esrc}
+    if phase == "review":
+        return {**out, "tstage": 3 if act == "testing" else 2, "label": "Reviewing", "sub": sub, "ev_at": ts, "ev_src": esrc}
+    label, idx = {"testing": ("Testing", 3), "pr": ("Opening PR", 4), "screenshots": ("Taking screenshots", 4)}.get(act, ("Building", 2))
+    return {**out, "tstage": idx, "label": label, "sub": sub, "ev_at": ts, "ev_src": esrc}
+
+
+_trigger_cache = {}
+
+
+def claude_trigger(repo, r, issue_n, token):
+    """What really started this run, from GitHub's own records: the label event or the comment (with its id)."""
+    key = r["id"]
+    if key in _trigger_cache:
+        return _trigger_cache[key]
+    who = (r.get("triggering_actor") or r.get("actor") or {}).get("login", "")
+    created = parse_time(r["created_at"])
+    when_ = created.astimezone().strftime("%H:%M:%S")
+    res = None
+    try:
+        if issue_n and r["event"] == "issues":
+            evs = gh_get(f"repos/{OWNER}/{repo}/issues/{issue_n}/events?per_page=100", token)
+            near = [e for e in evs if e.get("event") in ("labeled", "unlabeled", "reopened")
+                    and -20 <= (created - parse_time(e["created_at"])).total_seconds() <= 3]
+            lab = next((e for e in reversed(near) if e.get("event") == "labeled"), None)
+            if lab:
+                res = f"label “{lab['label']['name']}” added by {lab['actor']['login']} at {parse_time(lab['created_at']).astimezone().strftime('%H:%M:%S')}"
+            else:
+                res = f"issue opened by {who} at {when_}"
+        elif issue_n and r["event"] == "issue_comment":
+            from datetime import timedelta
+            since = (created - timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            cs = gh_get(f"repos/{OWNER}/{repo}/issues/{issue_n}/comments?since={since}&per_page=50", token)
+            c = next((c for c in reversed(cs) if (created - parse_time(c["created_at"])).total_seconds() >= -3
+                      and c["user"]["login"] == who), None)
+            if c:
+                txt = " ".join((c.get("body") or "").split())[:50]
+                res = f"comment {c['id']} by {who} at {parse_time(c['created_at']).astimezone().strftime('%H:%M:%S')}: “{txt}”"
+    except Exception:  # noqa: BLE001
+        res = None
+    if not res:
+        what = {"issue_comment": "comment", "issues": "issue event", "pull_request": "PR update",
+                "workflow_dispatch": "started by hand", "push": "push"}.get(r["event"], r["event"])
+        res = f"{what} by {who} at {when_}" if who else f"{what} at {when_}"
+    else:
+        _trigger_cache[key] = res
+    return res
+
+
 def task_stage(run_, live_lines=None):
     """Map a workflow run to (stage index, label, detail, failed)."""
     st = run_["status"]
@@ -880,6 +1059,42 @@ def probe_pc():
     return res, True
 
 
+def active_runner(jobs):
+    """The worker that is doing this run's work now: the in-progress job's runner (not the router that already finished).
+    Falls back to the last job that had a worker."""
+    live = [j for j in jobs if j["status"] == "in_progress" and j.get("runner")]
+    work = [j for j in live if j["name"] != "route"] or live
+    if work:
+        return work[0]["runner"]
+    had = [j for j in jobs if j.get("runner")]
+    return had[-1]["runner"] if had else None
+
+
+def group_by_issue(tasks):
+    """One row per issue / PR: the active run is the row, other runs for it go into row["others"].
+    duplicate = two runs really working on the same issue at the same time (both on a worker)."""
+    out, by = [], {}
+    rank = lambda t: (t.get("status") == "in_progress" and bool(t.get("runner")), t.get("status") == "in_progress", t.get("created_at") or "")
+    for t in tasks:
+        ln = t.get("link")
+        key = (t["repo"], ln["number"]) if (t.get("lane") != "release" and ln and ln.get("number")) else None
+        if key is None:
+            out.append(t)
+            continue
+        by.setdefault(key, []).append(t)
+    for key, group in by.items():
+        group.sort(key=rank, reverse=True)
+        head = dict(group[0])
+        rest = group[1:]
+        head["others"] = [{"id": o.get("id"), "workflow": o.get("workflow"), "status": o.get("status"), "label": o.get("label"),
+                           "trigger": o.get("trigger"), "runner": o.get("runner"), "url": o.get("url")} for o in rest]
+        working = [g for g in group if g.get("status") == "in_progress" and g.get("runner")]
+        head["duplicate"] = len(working) > 1
+        out.append(head)
+    out.sort(key=lambda t: t.get("created_at") or "")
+    return out
+
+
 def flows():
     with state_lock:
         snap = state["snapshot"]
@@ -936,16 +1151,13 @@ def flows():
                 jobs = run_jobs(repo, r, token)
             except Exception:  # noqa: BLE001
                 jobs = []
-            runner = next((j["runner"] for j in jobs if j.get("runner")), None)
+            runner = active_runner(jobs)
             obj = {"workflow": r["name"], "status": r["status"], "conclusion": r["conclusion"], "jobs": jobs}
-            live_lines = runner_log(runner, 150).get("lines", []) if runner in probe["claude"] else None
+            claude_step_running = any(s_["status"] == "in_progress" and "claude" in s_["name"].lower()
+                                      for j in jobs for s_ in j.get("steps", []))
+            live_lines = runner_log(runner, 2500).get("lines", []) if runner and (runner in probe["claude"] or claude_step_running) else None
             idx, label, det, failed = task_stage(obj, live_lines)
-            # the PC is the ground truth for what is happening right now
-            if runner in probe["claude"]:
-                idx, label = 3, "Claude working"
-                det = claude_activity(live_lines or [])
-            elif runner in probe["browser"] and idx == 3:
-                label = "Taking screenshots"
+            cs = claude_stage({**obj, "created_at": r["created_at"]}, live_lines)
             link = None
             if r.get("pull_requests"):
                 n = r["pull_requests"][0]["number"]
@@ -958,11 +1170,18 @@ def flows():
                     "workflow_dispatch": "started by hand", "push": "push"}.get(r["event"], r["event"])
             when_ = parse_time(r["created_at"]).astimezone().strftime("%H:%M")
             trigger = f"{what} by {who} at {when_}" if who else f"{what} at {when_}"
+            if cs is not None:
+                issue_n = link["number"] if link and link.get("kind") == "Issue" else None
+                trigger = claude_trigger(repo, r, issue_n, token) if token else trigger
             tasks.append({"trigger": trigger, "event": r["event"],"id": r["id"], "repo": repo, "workflow": r["name"], "title": r.get("display_title"),
                           "link": link, "runner": runner, "status": r["status"], "stage": idx, "label": label,
                           "detail": det, "failed": failed, "claude": "claude" in r["name"].lower(),
                           "claude_now": runner in probe["claude"], "created_at": r["created_at"],
                           "running_s": int((datetime.now(timezone.utc) - started).total_seconds()), "url": r["html_url"]})
+            if cs is not None:
+                tasks[-1].update(track=CLAUDE_TRACK, tstage=cs["tstage"], label=cs["label"], sub=cs["sub"], phase=cs["phase"],
+                                 ev_at=cs["ev_at"], ev_src=cs["ev_src"], claude_step=cs["claude_step"],
+                                 detail=cs["sub"] or det)
     # a queued run for the same issue + workflow as a running one is waiting its turn (workflow concurrency)
     for t in tasks:
         if t["status"] != "in_progress" and not t["runner"]:
@@ -975,25 +1194,26 @@ def flows():
     # runner and GitHub disagree? trust the runner and say GitHub is behind
     for t in tasks:
         if t.get("lane") != "release" and t["runner"] and t["status"] == "in_progress" and wsl_up and t["runner"] not in probe["busy"]:
-            t.update(stage=4, label="Finishing", detail="the PC finished this job; GitHub hasn't caught up yet",
-                     gh_delayed=True)
+            t.update(stage=4, label="Finishing", sub="The PC finished this job", detail="the PC finished this job; GitHub hasn't caught up yet",
+                     gh_delayed=True, claude_step=False, ev_src="PC: no job process on " + t["runner"], ev_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     known = {t["runner"] for t in tasks if t["runner"]}
     for name in sorted(probe["busy"] - known):
         repo = next((x["repo"] for x in snap["runners"] if x["name"] == name), "?")
         # GitHub still says "queued" but the PC already started it: it's that job, on this worker
         waiting = next((t for t in tasks if t["repo"] == repo and not t["runner"] and t["status"] != "completed"), None)
         if waiting:
+            ev, _m = claude_events(runner_log(name, 2500).get("lines", [])) if name in probe["claude"] else ([], [])
             waiting.update(runner=name, status="in_progress", gh_delayed=True,
                            stage=3 if name in probe["claude"] else 2,
-                           label="Claude working" if name in probe["claude"] else "On runner",
-                           claude_now=name in probe["claude"],
-                           detail=(claude_activity(runner_log(name, 150).get("lines", [])) if name in probe["claude"]
-                                   else "the PC picked it up; GitHub hasn't updated yet"))
+                           label=(SUB.get(ev[-1][1], "Working") if ev else "Claude started") if name in probe["claude"] else "On runner",
+                           claude_now=name in probe["claude"], claude_step=name in probe["claude"],
+                           ev_at=(ev[-1][0] if ev else None), ev_src=("Claude tool call: " + ev[-1][2]) if ev else "PC: job process running",
+                           detail="the PC picked it up; GitHub hasn't updated yet")
             continue
         tasks.append({"id": None, "repo": repo, "workflow": "Job", "title": "Job started on the PC", "link": None,
                       "runner": name, "status": "in_progress",
                       "stage": 3 if name in probe["claude"] else 2,
-                      "label": "Claude working" if name in probe["claude"] else "On runner",
+                      "label": "Status unknown", "ev_src": "PC: a job process is running; GitHub hasn't said which job",
                       "detail": "GitHub hasn't reported which job this is yet", "failed": False,
                       "claude": name in probe["claude"], "claude_now": name in probe["claude"],
                       "created_at": datetime.now(timezone.utc).isoformat(), "running_s": None, "url": None,
@@ -1005,21 +1225,21 @@ def flows():
         if t.get("lane") == "release":
             continue
         r_ = t.get("runner")
-        t["claude_now"] = bool(r_ and r_ in probe["busy"] and (r_ in probe["claude"] or t["label"] == "Claude working"))
+        t["claude_now"] = bool(r_ and r_ in probe["busy"] and (r_ in probe["claude"] or t.get("claude_step")))
         if t["claude_now"]:
             claude_on.add(r_)
-            t["label"] = "Claude working"
-        elif t["label"] == "Claude working":
-            t["label"] = "On runner" if r_ else "Queued"
+            if t.get("stage", 0) < 3:
+                t["stage"] = 3
     # new tasks GitHub hasn't started yet (watchdog), unless a real job for them is already listed
     for wt in watchdog_tasks():
         if not any(t["repo"] == wt["repo"] and t["title"] == wt["title"] for t in tasks):
             tasks.append(wt)
     tasks.sort(key=lambda t: t["created_at"])
+    tasks = group_by_issue(tasks)
     runners = [{"name": x["name"], "repo": x["repo"], "status": x["status"],
                 "busy": x["name"] in probe["busy"], "claude": x["name"] in claude_on,
                 "browser": x["name"] in probe["browser"]} for x in snap["runners"]]
-    return {"tasks": tasks, "stages": STAGES, "rel_stages": REL_STAGES, "runners": runners, "wsl_up": wsl_up,
+    return {"tasks": tasks, "stages": STAGES, "claude_track": CLAUDE_TRACK, "stale_s": STALE_S, "rel_stages": REL_STAGES, "runners": runners, "wsl_up": wsl_up,
             "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
@@ -1044,7 +1264,39 @@ def save_json(path, data):
 
 def settings():
     # auto_retry stays off until Mani switches it on: it lets the dashboard add the claude label by itself
-    return {"auto_retry": False, "default_model": "sonnet", "plan_first": True, **load_json(SETTINGS_FILE, {})}
+    st = {"auto_retry": False, "default_model": "sonnet", **load_json(SETTINGS_FILE, {})}
+    pm = st.get("plan_mode") if isinstance(st.get("plan_mode"), dict) else {}
+    st["plan_mode"] = {"global": "off" if pm.get("global") == "off" else "on",
+                       "apps": {r: (pm.get("apps") or {}).get(r, "inherit") for r in REPOS}}
+    st.pop("plan_first", None)
+    return st
+
+
+def plan_mode_for(repo, st=None):
+    """Effective plan mode of an app: its own setting, or the global one when it inherits."""
+    pm = (st or settings())["plan_mode"]
+    v = pm["apps"].get(repo, "inherit")
+    return pm["global"] if v not in ("on", "off") else v
+
+
+def public_settings():
+    st = settings()
+    return {"default_model": st["default_model"], "plan_mode": st["plan_mode"],
+            "plan_mode_effective": {r: plan_mode_for(r, st) for r in REPOS}}
+
+
+def repo_plan_variable(repo, token):
+    """What GitHub really has: the repo variable CLAUDE_PLAN_MODE (None = missing, which the workflow treats as on)."""
+    code, res = gh_send("GET", f"repos/{OWNER}/{repo}/actions/variables/CLAUDE_PLAN_MODE", token)
+    return res.get("value") if code == 200 else None
+
+
+def set_repo_plan_variable(repo, mode, token):
+    code, res = gh_send("PATCH", f"repos/{OWNER}/{repo}/actions/variables/CLAUDE_PLAN_MODE", token,
+                        {"name": "CLAUDE_PLAN_MODE", "value": mode})
+    if code == 404:
+        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/actions/variables", token, {"name": "CLAUDE_PLAN_MODE", "value": mode})
+    return code in (201, 204), (res or {}).get("message")
 
 
 MODEL_LABELS = {"opus": ("model:opus", "5319E7", "Claude Opus: best for hard features, slower"),
@@ -1715,8 +1967,17 @@ class Handler(BaseHTTPRequestHandler):
                         "action_s": int(time.time() - state["action_started"]) if state["action_started"] else None,
                         "refresh_seconds": REFRESH_SECONDS, "version": SERVER_VERSION,
                         "auto_retry": settings()["auto_retry"],
-                        "settings": {k: settings()[k] for k in ("default_model", "plan_first")}}
+                        "settings": public_settings()}
             return self._send(200, body)
+        if self.path == "/api/settings":
+            token = token_cached()
+            live = {}
+            for r in REPOS:
+                try:
+                    live[r] = repo_plan_variable(r, token)
+                except Exception:  # noqa: BLE001
+                    live[r] = "?"
+            return self._send(200, {**public_settings(), "github": live})
         if self.path == "/api/flows":
             try:
                 return self._send(200, flows())
@@ -1784,10 +2045,23 @@ class Handler(BaseHTTPRequestHandler):
             st = load_json(SETTINGS_FILE, {})
             if body.get("default_model") in MODEL_LABELS:
                 st["default_model"] = body["default_model"]
-            if isinstance(body.get("plan_first"), bool):
-                st["plan_first"] = body["plan_first"]
+            before = public_settings()["plan_mode_effective"]
+            pm = body.get("plan_mode")
+            if isinstance(pm, dict):
+                g = pm.get("global") if pm.get("global") in ("on", "off") else settings()["plan_mode"]["global"]
+                apps = {r: (pm.get("apps") or {}).get(r) if (pm.get("apps") or {}).get(r) in ("inherit", "on", "off") else "inherit" for r in REPOS}
+                st["plan_mode"] = {"global": g, "apps": apps}
+                st.pop("plan_first", None)
             save_json(SETTINGS_FILE, st)
-            return self._send(200, {"ok": True, "settings": {k: settings()[k] for k in ("default_model", "plan_first")}})
+            after = public_settings()
+            # Mani confirmed in the page: set the repo variable for each app whose plan mode changed
+            results = {}
+            token = token_cached()
+            for r in REPOS:
+                if after["plan_mode_effective"][r] != before[r] or (body.get("sync") and r in (body.get("sync_repos") or [])):
+                    ok, msg = set_repo_plan_variable(r, after["plan_mode_effective"][r], token)
+                    results[r] = {"ok": ok, "mode": after["plan_mode_effective"][r], "message": msg}
+            return self._send(200, {"ok": True, "settings": after, "variables": results})
         if self.path == "/api/act":
             # JSON only: a plain HTML form on another site cannot send this
             if not self.headers.get("Content-Type", "").startswith("application/json"):
