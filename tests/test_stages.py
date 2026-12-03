@@ -11,9 +11,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "app"))   # AgentDashboar
 import server as S  # noqa: E402
 
 FX = os.path.join(HERE, "fixtures")
-# The recorded logs come from private app repos, so they are NOT kept in this public repo.
-# They live next to the PC dashboard (tests/fixtures); copy them here to run the replay tests.
-HAVE_FX = os.path.isdir(FX)
 
 
 def lines(name):
@@ -49,7 +46,6 @@ def first_ts(log):
     return next(S._line_ts(l) for l in log if S._line_ts(l))
 
 
-@unittest.skipUnless(HAVE_FX, "recorded logs not present (private; kept on the PC)")
 class Stages(unittest.TestCase):
     def test_plan_run_23(self):
         """#23 plan v2 (change request): only Planning, Reading code then Writing plan; no build, test or screenshot stage."""

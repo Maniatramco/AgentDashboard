@@ -401,6 +401,25 @@
   .chk input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--ink); flex: none; }
   .chk > span { display: grid; gap: 2px; } .chk .muted { font-size: 12.5px; }
   .chk.off { opacity: .6; }
+  .ctxbar { display: inline-flex; align-items: center; gap: 6px; max-width: 360px; padding: 7px 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--surface); font-weight: 600; color: var(--ink-2); white-space: nowrap; overflow: hidden; }
+  .ctxbar span { overflow: hidden; text-overflow: ellipsis; }
+  .ctxbar.on { border-color: var(--run); color: var(--run); background: color-mix(in srgb, var(--run) 8%, var(--surface)); }
+  #ctxDlg { width: min(960px, 96vw); max-width: none; padding: 0; }
+  .ctxcols { display: grid; grid-template-columns: 1fr 1.3fr 1.3fr; gap: 12px; }
+  .ctxlist { border: 1px solid var(--line); border-radius: 12px; max-height: 300px; overflow: auto; margin-top: 6px; }
+  .ctxlist button { display: flex; width: 100%; gap: 8px; align-items: center; text-align: left; padding: 8px 10px; border: 0; border-bottom: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+  .ctxlist button.on { background: color-mix(in srgb, var(--run) 12%, var(--surface)); font-weight: 700; }
+  .ctxlist button:disabled { color: var(--muted); cursor: not-allowed; }
+  .ctxlist .sub { margin-left: auto; font-size: 11.5px; }
+  .field.sm { padding: 6px 10px; font-size: 13px; }
+  .ready ul { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
+  .ready li { display: grid; grid-template-columns: 22px 1fr; gap: 6px; font-size: 13px; }
+  .ready .mk { font-weight: 800; } .ready .mk.ok { color: var(--ok); } .ready .mk.bad { color: var(--fail); } .ready .mk.unk { color: var(--muted); }
+  .ready .help { color: var(--muted); font-size: 12px; }
+  .blk-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .blk-add { display: flex; gap: 8px; margin-top: 8px; }
+  .connect { margin-top: 10px; font-size: 13px; } .connect ol { padding-left: 18px; color: var(--ink-2); }
+  @media (max-width: 700px) { .ctxcols { grid-template-columns: 1fr; } .ctxlist { max-height: 160px; } .ctxbar { max-width: 130px; padding: 6px 8px; } }
   .pm-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .pm-row .seg button { padding: 6px 12px; }
   .pm-row .gh { font-size: 12px; color: var(--muted); }
@@ -692,6 +711,7 @@
       <span id="health" class="health idle">Loading…</span>
       <span class="spacer"></span>
       <span id="live" class="livebox" title="How fresh the data is"><span id="dot" class="dot wait"></span><span id="ago">connecting…</span></span>
+      <button class="ctxbar" id="ctxBtn" title="Switch org, repo and branch"><svg class="i"><use href="#i-pr"/></svg><span id="ctxText">All apps</span></button>
       <button class="search" id="openPalette" aria-label="Search and jump (Ctrl+K)"><svg class="i"><use href="#i-search"/></svg><span>Search PRs, issues, runners…</span><kbd>Ctrl K</kbd></button>
       <button class="btn ghost sm" id="verBtn" title="Switch dashboard version" onclick="event.stopPropagation(); window.__openVersions && window.__openVersions()">Version</button>
       <button class="btn ghost icon-btn" id="setBtn" title="Settings: default model, plan first"><svg class="i"><use href="#i-gear"/></svg></button>
@@ -897,8 +917,33 @@
       <div class="pm-row"><b>All apps</b><div class="seg" id="pmGlobal"><button type="button" data-v="on">On</button><button type="button" data-v="off">Off</button></div></div>
       <div id="pmApps"></div>
     </div>
+    <div><span class="nt-label">Blocked accounts and orgs</span>
+      <p class="muted" style="margin:0 0 8px;font-size:13px">The dashboard never calls GitHub for these. They show greyed in the switcher.</p>
+      <div id="blkList"></div>
+      <div class="blk-add"><input class="field sm" id="blkInput" placeholder="Block another account or org" autocomplete="off"><button type="button" class="btn sm" id="blkAdd">Block</button></div>
+      <details class="connect"><summary><b>Connect account</b> (another account or org)</summary>
+        <ol>
+          <li>The dashboard uses the GitHub login of <code>gh</code> on this PC (today: Maniatramco). To reach another org, give Maniatramco access to it, or sign that account in on the PC: <code>gh auth login</code>.</li>
+          <li>For Claude to work there, install the Claude GitHub App on that org's repos and add the <code>CLAUDE_CODE_OAUTH_TOKEN</code> secret (the ready check shows what is missing).</li>
+          <li>Unblock it here if it is on the blocked list. Tokens are never stored in settings.json.</li>
+        </ol></details>
+    </div>
   </div>
   <div class="nt-foot"><span class="spacer"></span><button type="button" class="btn" id="setNo">Cancel</button><button type="button" class="btn primary" id="setYes">Save settings</button></div>
+</dialog>
+
+<dialog id="ctxDlg" aria-label="Switch org, repo and branch">
+  <div class="nt-head"><h3>Org ▸ Repo ▸ Branch</h3><p>Pick where you work. Every page (Live, Pull requests, Issues, Runs, Releases) follows it. <b>All apps</b> shows your four apps, as before.</p></div>
+  <div class="nt-body">
+    <div class="ctxcols">
+      <div><span class="nt-label">Account or org</span><div class="ctxlist" id="ctxOwners"></div></div>
+      <div><span class="nt-label">Repo</span><input class="field sm" id="ctxRepoFilter" placeholder="Filter repos" autocomplete="off"><div class="ctxlist" id="ctxRepos"></div></div>
+      <div><span class="nt-label">Branch</span><div class="ctxlist" id="ctxBranches"></div></div>
+    </div>
+    <div id="ctxReady"></div>
+  </div>
+  <div class="nt-foot"><button type="button" class="btn" id="ctxAll">All apps</button><span class="spacer"></span>
+    <button type="button" class="btn" id="ctxNo">Cancel</button><button type="button" class="btn primary" id="ctxYes" disabled>Show this</button></div>
 </dialog>
 
 <dialog id="planDlg" aria-label="Plan">
@@ -912,8 +957,8 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-const REPOS = ['little-kitchen', 'muddy-paws-spa', 'Book', 'Lapi'];
-let last = null, lastFlows = null, repoFilter = null;
+const REPOS = ['little-kitchen', 'muddy-paws-spa', 'Book', 'Lapi'];   // + watched repos, from the server
+let last = null, lastFlows = null, repoFilter = null, branchFilter = null;
 let view = 'live';
 const statusFilter = { prs: 'all', runs: 'all' };
 const hist = { cpu: [], ram: [], wslram: [] };   // sparkline history, one point per 12 s snapshot
@@ -971,7 +1016,7 @@ function go(v) {
   document.querySelectorAll('.navbtn').forEach(b => b.classList.toggle('on', b.dataset.view === v));
   document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.dataset.v === v));
   $('viewTitle').textContent = TITLES[v];
-  history.replaceState(null, '', '#' + v);
+  setHash();
   renderLists();
 }
 document.querySelectorAll('.navbtn').forEach(b => b.onclick = () => go(b.dataset.view));
@@ -1000,7 +1045,7 @@ document.addEventListener('click', e => {
 /* ---------------- top bar + summary (12 s data) ---------------- */
 function render(data) {
   last = data;
-  if (data.settings) SET = data.settings;
+  if (data.settings) { SET = data.settings; if (Array.isArray(SET.repos) && SET.repos.join() !== REPOS.join()) REPOS.splice(0, REPOS.length, ...SET.repos); }
   const s = data.snapshot;
   const busy = !!data.action;
   $('btnStart').disabled = busy; $('btnStop').disabled = busy; $('btnRefresh').disabled = busy;
@@ -1147,19 +1192,19 @@ function prRow(i, compact) {
     <div>${checksPill(i.checks)}</div>
     <div class="c-shots">${i.screenshots ? pill('ok', 'Screenshots', false) : pill('idle', 'No screenshots', true)}</div>
     <div class="c-age">${status}</div>
-    <div><button class="btn sm primary" data-kind="pr" data-repo="${esc(i.repo)}" data-id="${i.number}">Review</button></div></div>`;
+    <div>${i.gate_bad ? `<button class="btn sm" data-recheck="${esc(i.repo)}#${i.number}" title="Run the merge gate (build, tests, Claude review) again on this commit">Re-check</button> ` : ''}<button class="btn sm primary" data-kind="pr" data-repo="${esc(i.repo)}" data-id="${i.number}">Review</button></div></div>`;
 }
 function renderLists() {
   repoChips();
   const s = last?.snapshot; if (!s) return;
   const items = s.items || [];
   // review list on Live: open, non-draft PRs, ready ones first
-  const rev = items.filter(i => i.kind === 'pr' && !i.draft && inRepo(i.repo)).sort((a, b) => (!!a.block - !!b.block) || (new Date(b.updated_at) - new Date(a.updated_at)));
+  const rev = items.filter(i => i.kind === 'pr' && !i.draft && inRepo(i.repo) && inBranch(i.base)).sort((a, b) => (!!a.block - !!b.block) || (new Date(b.updated_at) - new Date(a.updated_at)));
   $('reviewNote').textContent = rev.length ? `${rev.filter(p => !p.block).length} ready to merge, ${rev.length} open` : '';
   renderApprovals();
   $('reviewList').innerHTML = rev.slice(0, 6).map(i => prRow(i)).join('') || emptyState('Nothing to review', 'When Claude opens a pull request, it shows up here.');
 
-  let prs = items.filter(i => i.kind === 'pr' && inRepo(i.repo));
+  let prs = items.filter(i => i.kind === 'pr' && inRepo(i.repo) && inBranch(i.base));
   if (statusFilter.prs === 'ready') prs = prs.filter(p => !p.block);
   if (statusFilter.prs === 'blocked') prs = prs.filter(p => p.block);
   $('prList').innerHTML = prs.map(i => prRow(i)).join('') || emptyState('No pull requests here', repoFilter ? 'Try "All apps".' : 'Open an issue and add the claude label to get one.');
@@ -1171,7 +1216,7 @@ function renderLists() {
       <div><button class="btn sm" data-kind="issue" data-repo="${esc(i.repo)}" data-id="${i.number}">Open</button></div></div>`).join('')
     || emptyState('No open issues', 'New issues you open on GitHub appear here within a few seconds.');
 
-  let runs = s.runs.filter(r => inRepo(r.repo));
+  let runs = s.runs.filter(r => inRepo(r.repo) && inBranch(r.branch));
   if (statusFilter.runs === 'active') runs = runs.filter(r => r.status !== 'completed');
   if (statusFilter.runs === 'failed') runs = runs.filter(r => r.conclusion === 'failure');
   $('runList').innerHTML = runs.map(r => `<div class="row rows-run" data-r="${esc(r.repo)}" data-kind="run" data-repo="${esc(r.repo)}" data-id="${r.id}" tabindex="-1">
@@ -1518,7 +1563,7 @@ function renderDrawer(d) {
       h += d.comments.map(c => `<div class="comment"><div class="chead"><span class="avatar">${esc(c.author[0].toUpperCase())}</span><b>${esc(c.author)}</b><span>${age(c.created_at)} ago</span></div><div class="md">${c.body_html || ''}</div></div>`).join('')
         || '<div class="sub">No comments yet. Write one below. Start it with @claude to ask Claude for changes.</div>';
     } else if (dTab === 'checks') {
-      h += d.checks.length ? `<ul class="steps">${d.checks.map(c => `<li>${stepIcon(c)} <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.name)}</a></li>`).join('')}</ul>`
+      h += d.checks.length ? `<ul class="steps">${d.checks.map(c => `<li>${stepIcon(c)} ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.name)}</a>` : `<b>${esc(c.name)}</b>`}${c.description ? ` <span class="sub">${esc(c.description)}</span>` : ''}</li>`).join('')}</ul>`
         : '<div class="sub">This pull request has no checks.</div>';
     }
   } else if (d.kind === 'session') {
@@ -1621,6 +1666,7 @@ function renderActions(d) {
       <span class="spacer"></span>
       ${d.kind === 'issue' && open ? `<button class="btn sm" id="startClaudeBtn" title="Adds the claude label so Claude starts on this issue">${icon('spark')}Start Claude</button>` : ''}
       ${open ? `<button class="btn sm danger" id="closeBtn">Close ${d.kind === 'pr' ? 'pull request' : 'issue'}</button>` : ''}
+      ${d.kind === 'pr' && open && (d.checks || []).some(c => ['ci-ok', 'ai-review'].includes(c.name) && c.conclusion === 'failure') ? `<button class="btn sm" data-recheck="${esc(d.repo)}#${d.number}" title="Run the merge gate (build, tests, Claude review) again on this commit">Re-check</button>` : ''}
       ${d.kind === 'pr' && open ? `<button class="btn primary" id="mergeBtn" ${d.block ? 'disabled' : ''} title="Shortcut: M">Squash and merge</button>` : ''}
     </div>`;
   $('cBtn').onclick = async () => {
@@ -1745,6 +1791,7 @@ document.addEventListener('click', async e => {
       `${repo(repoName)} builds <b>main</b> on your PC, signs it and uploads it to Google Play.<br><br>
        Commit: <b>${esc(r.main_title)}</b> <code>${esc(r.main_sha.slice(0, 7))}</code><br>Track: <b>${track === 'alpha' ? 'internal + alpha (both)' : 'internal'}</b>
        ${r.last_success ? `<br>Last published: versionCode ${esc(r.last_success.version_code || '?')} (commit ${esc((r.last_success.commit || '').slice(0, 7))})` : '<br>This will be the first release.'}
+       ${branchFilter && branchFilter !== 'main' ? `<div class="note" style="margin-top:12px">You are looking at <b>${esc(branchFilter)}</b>, but Publish always builds <b>main</b>. Merge your branch first to publish it.</div>` : ''}
        ${repoName === 'Lapi' ? `<div class="note" style="margin-top:12px">Lapi rule: nothing deploys without Mani's say; run tests and checks locally first.</div>` : ''}`, 'Publish app');
     if (ok) relAct({action: 'publish', repo: repoName, track});
     return;
@@ -2123,9 +2170,154 @@ function toastLink(msg, url) {
   $('toasts').appendChild(t); setTimeout(() => t.remove(), 7000);
 }
 
+/* ---------------- context: Org > Repo > Branch (own section) ---------------- */
+// Scope = one repo (+ branch) or "All apps". Kept in settings.json and in the URL hash (#live&ctx=owner/repo@branch).
+let CTX = {owner: null, repo: null, branch: null, defaultBranch: null};
+const keyOf = (owner, repo) => owner && repo ? (owner === (SET.owner || 'Maniatramco') ? repo : owner + '/' + repo) : null;
+function inBranch(b) { return !branchFilter || !b || b === branchFilter; }
+function setHash() {
+  const c = CTX.repo ? `&ctx=${encodeURIComponent(CTX.owner + '/' + CTX.repo + (CTX.branch ? '@' + CTX.branch : ''))}` : '';
+  history.replaceState(null, '', '#' + view + c);
+}
+function ctxLabel() {
+  if (!CTX.repo) return `${esc(SET.owner || 'Maniatramco')} ▸ All apps`;
+  return `${esc(CTX.owner)} ▸ <b>${esc(CTX.repo)}</b>${CTX.branch ? ' ▸ ' + esc(CTX.branch) : ''}`;
+}
+function applyCtx(c, save) {
+  CTX = {owner: c.owner || null, repo: c.repo || null, branch: c.branch || null, defaultBranch: c.defaultBranch || CTX.defaultBranch || null};
+  const key = keyOf(CTX.owner, CTX.repo);
+  repoFilter = key && REPOS.includes(key) ? key : (key ? key : null);
+  branchFilter = CTX.branch && CTX.branch !== (CTX.defaultBranch || 'main') ? CTX.branch : null;
+  $('ctxText').innerHTML = ctxLabel(); $('ctxBtn').classList.toggle('on', !!CTX.repo);
+  setHash();
+  window.lastFlowsTxt = ''; if (lastFlows) renderFlows(lastFlows); renderLists();
+  if (save) fetch('/api/settings', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'},
+    body: JSON.stringify({context: {owner: CTX.owner, repo: CTX.repo, branch: CTX.branch}})}).catch(() => {});
+}
+function ctxFromHash() {
+  const m = (location.hash || '').match(/ctx=([^&]+)/); if (!m) return null;
+  const v = decodeURIComponent(m[1]); const mm = v.match(/^([^/]+)\/([^@]+)(?:@(.+))?$/);
+  return mm ? {owner: mm[1], repo: mm[2], branch: mm[3] || null} : null;
+}
+async function cget(kind, q) {
+  const r = await fetch(`/api/context/${kind}` + (q ? '?' + new URLSearchParams(q) : ''), {cache: 'no-store'});
+  return r.json();
+}
+async function openCtx() {
+  let pick = {owner: CTX.owner || SET.owner || 'Maniatramco', repo: CTX.repo, branch: CTX.branch, defaultBranch: CTX.defaultBranch};
+  let repos = [], ready = null;
+  const blocked = (o) => (SET.blocked_owners || []).some(b => b.toLowerCase() === String(o).toLowerCase());
+  $('ctxDlg').showModal();
+  $('ctxOwners').innerHTML = $('ctxRepos').innerHTML = $('ctxBranches').innerHTML = '<div class="sub" style="padding:10px">Loading…</div>'; $('ctxReady').innerHTML = '';
+  const yes = () => { $('ctxYes').disabled = !(pick.repo && pick.branch); };
+  const drawRepos = () => {
+    const f = $('ctxRepoFilter').value.trim().toLowerCase();
+    $('ctxRepos').innerHTML = repos.filter(r => !f || r.name.toLowerCase().includes(f)).map(r => `<button type="button" data-crepo="${esc(r.name)}" class="${pick.repo === r.name ? 'on' : ''}">${esc(r.name)}<span class="sub">${r.watched ? 'on dashboard' : r.private ? 'private' : 'public'}${r.archived ? ' · archived' : ''}</span></button>`).join('') || '<div class="sub" style="padding:10px">No repos</div>';
+  };
+  const loadBranches = async () => {
+    $('ctxBranches').innerHTML = '<div class="sub" style="padding:10px">Loading…</div>'; $('ctxReady').innerHTML = '<div class="sub">Checking this repo…</div>';
+    const [b, rc] = await Promise.all([cget('branches', {owner: pick.owner, repo: pick.repo}), cget('ready', {owner: pick.owner, repo: pick.repo})]);
+    pick.defaultBranch = b.default; if (!pick.branch || !(b.branches || []).some(x => x.name === pick.branch)) pick.branch = b.default;
+    const draw = () => { $('ctxBranches').innerHTML = (b.branches || []).map(x => `<button type="button" data-cbranch="${esc(x.name)}" class="${pick.branch === x.name ? 'on' : ''}">${esc(x.name)}<span class="sub">${x.default ? 'default' : x.date ? age(x.date) + ' ago' : ''}</span></button>`).join('') || `<div class="sub" style="padding:10px">${esc(b.error || 'No branches')}</div>`; yes(); };
+    $('ctxBranches').onclick = (e) => { const x = e.target.closest('[data-cbranch]'); if (x) { pick.branch = x.dataset.cbranch; draw(); } };
+    draw(); ready = rc; drawReady();
+  };
+  const drawReady = () => {
+    if (!ready || ready.error) { $('ctxReady').innerHTML = ready && ready.error ? `<div class="note">${esc(ready.error)}</div>` : ''; return; }
+    const mk = (ok) => ok === true ? '<span class="mk ok">✓</span>' : ok === false ? '<span class="mk bad">✗</span>' : '<span class="mk unk">?</span>';
+    const key = keyOf(pick.owner, pick.repo), onDash = REPOS.includes(key);
+    $('ctxReady').innerHTML = `<div class="ready"><b>Ready check for ${esc(ready.repo)}</b> <span class="sub">(read-only facts; nothing is changed)</span>
+      <ul>${ready.checks.map(c => `<li data-check="${esc(c.id)}" data-ok="${c.ok}">${mk(c.ok)}<div>${esc(c.label)}${c.detail ? ` <span class="sub">${esc(c.detail)}</span>` : ''}
+        ${c.ok !== true ? `<div class="help">${esc(c.help || '')}${c.url ? ` <a href="${esc(c.url)}" target="_blank" rel="noopener">Open</a>` : ''}</div>` : ''}</div></li>`).join('')}</ul>
+      ${onDash ? '' : `<div class="note" style="margin-top:10px">${esc(ready.repo)} is not on the dashboard yet. <b>Show this</b> adds it to the watched repos (Settings), so its PRs, issues and runs show up.</div>`}</div>`;
+  };
+  try {
+    const o = await cget('owners');
+    const drawOwners = () => { $('ctxOwners').innerHTML = (o.owners || []).map(x => `<button type="button" data-cowner="${esc(x.login)}" class="${pick.owner === x.login ? 'on' : ''}" ${x.blocked ? 'disabled title="Blocked in Settings: the dashboard never calls it"' : ''}>${esc(x.login)}<span class="sub">${x.blocked ? 'Blocked in Settings' : x.you ? 'you' : 'org'}</span></button>`).join('') || `<div class="sub" style="padding:10px">${esc(o.error || 'None')}</div>`; };
+    drawOwners();
+    const loadRepos = async () => {
+      if (blocked(pick.owner)) { $('ctxRepos').innerHTML = '<div class="sub" style="padding:10px">Blocked in Settings</div>'; return; }
+      $('ctxRepos').innerHTML = '<div class="sub" style="padding:10px">Loading…</div>';
+      const r = await cget('repos', {owner: pick.owner}); repos = r.repos || []; drawRepos();
+    };
+    $('ctxOwners').onclick = async (e) => { const x = e.target.closest('[data-cowner]'); if (!x || x.disabled) return; pick = {owner: x.dataset.cowner}; drawOwners(); $('ctxBranches').innerHTML = ''; $('ctxReady').innerHTML = ''; yes(); await loadRepos(); };
+    $('ctxRepos').onclick = async (e) => { const x = e.target.closest('[data-crepo]'); if (!x) return; pick.repo = x.dataset.crepo; pick.branch = null; drawRepos(); await loadBranches(); };
+    $('ctxRepoFilter').oninput = drawRepos;
+    await loadRepos();
+    if (pick.repo) await loadBranches(); else yes();
+  } catch (e) { $('ctxOwners').innerHTML = `<div class="note">Could not load: ${esc(e.message)}</div>`; }
+  $('ctxNo').onclick = () => $('ctxDlg').close();
+  $('ctxAll').onclick = () => { $('ctxDlg').close(); applyCtx({}, true); };
+  $('ctxYes').onclick = async () => {
+    const key = keyOf(pick.owner, pick.repo);
+    if (!REPOS.includes(key)) {   // another repo: watch it so the dashboard fetches it
+      const r = await fetch('/api/settings', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'},
+        body: JSON.stringify({watched: [...(SET.watched || []), pick.owner + '/' + pick.repo]})});
+      const j = await r.json().catch(() => ({})); if (j.settings) { SET = j.settings; REPOS.splice(0, REPOS.length, ...(SET.repos || REPOS)); }
+      toast(`${pick.owner}/${pick.repo} added to the dashboard. Its data appears within a few seconds.`);
+    }
+    $('ctxDlg').close(); applyCtx(pick, true);
+  };
+}
+$('ctxBtn').onclick = openCtx;
+
+// Settings: blocked accounts and orgs (unblocking needs the typed name)
+function drawBlocked() {
+  const list = SET.blocked_owners || [];
+  $('blkList').innerHTML = list.map(b => `<div class="blk-row" data-blk="${esc(b)}"><b>${esc(b)}</b><span class="sub">blocked</span><span class="spacer"></span><button type="button" class="btn sm" data-unblock="${esc(b)}">Unblock</button></div>`).join('') || '<div class="sub">Nothing blocked.</div>';
+}
+async function saveBlocked(list, confirmName) {
+  const r = await fetch('/api/settings', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'},
+    body: JSON.stringify({blocked_owners: list, confirm_unblock: confirmName || null})});
+  const j = await r.json().catch(() => ({}));
+  if (r.ok && j.settings) { SET = j.settings; drawBlocked(); return true; }
+  toast(j.message || 'Could not save', true); return false;
+}
+document.addEventListener('click', async (e) => {
+  const u = e.target.closest('[data-unblock]');
+  if (u) {
+    const name = u.dataset.unblock;
+    $('setDlg').close();
+    const ok = await askTyped(`Unblock ${name}?`, `The dashboard will start calling GitHub for <b>${esc(name)}</b> (its repos, branches and runs).<br><br>
+      It only works if the GitHub login on this PC (<code>gh</code>, today Maniatramco) or an installed GitHub App has access to ${esc(name)}. Otherwise GitHub answers "not found". Tokens are never stored in settings.json.`,
+      `Type ${name} to unblock it`, name, 'Unblock');
+    if (ok) { if (await saveBlocked((SET.blocked_owners || []).filter(b => b !== name), name)) toast(`${name} unblocked.`); }
+    $('setDlg').showModal(); drawBlocked();
+    return;
+  }
+  if (e.target.id === 'blkAdd') {
+    const v = $('blkInput').value.trim(); if (!/^[\w.-]+$/.test(v)) { toast('Type an account or org name', true); return; }
+    if (await saveBlocked([...(SET.blocked_owners || []), v])) { $('blkInput').value = ''; toast(`${v} blocked.`); }
+  }
+});
+const _openSettings = openSettings;
+openSettings = async function () { const p = _openSettings(); drawBlocked(); return p; };
+$('setBtn').onclick = openSettings;
+
+/* ---------------- merge gate: Re-check (own section; no confirm: it only posts pending statuses) ---------------- */
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-recheck]'); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const [r, n] = b.dataset.recheck.split('#'); b.disabled = true; b.textContent = 'Re-check asked';
+  const res = await fetch('/api/act', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'}, body: JSON.stringify({action: 'recheck', repo: r, number: +n})});
+  const j = await res.json().catch(() => ({}));
+  toast(j.message || (res.ok ? 'The PC will check it again' : 'Could not ask for a re-check'), !res.ok);
+  if (cur && cur.kind === 'pr') { $('dActions').dataset.for = ''; dJson = ''; pollDrawer(); }
+}, true);
+
 /* ---------------- start ---------------- */
-const startView = (location.hash || '').slice(1);
+const startView = (location.hash || '').slice(1).split('&')[0];
+const hashCtx = ctxFromHash();   // read before go() rewrites the hash
+if (hashCtx) CTX = {...CTX, ...hashCtx};
 if (TITLES[startView]) go(startView); else repoChips();
+// context: the URL wins (a link opens straight onto it), else the last one saved in Settings
+(async () => {
+  const h = hashCtx;
+  if (h) { applyCtx(h, false); return; }
+  for (let i = 0; i < 40 && !(last && last.settings); i++) await new Promise(r => setTimeout(r, 250));
+  const c = (last && last.settings && last.settings.context) || {};
+  if (c.repo) applyCtx(c, false); else $('ctxText').innerHTML = ctxLabel();
+})();
 load(); loadFlows();
 setInterval(load, 3000); setInterval(loadFlows, 2000); setInterval(tickAgo, 1000);
 </script>

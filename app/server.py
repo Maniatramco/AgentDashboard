@@ -6,6 +6,7 @@ the token stays in this process's memory and is never sent to the page or writte
 """
 import ctypes
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -18,9 +19,44 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-HOST, PORT = "127.0.0.1", 8765
+HOST, PORT = "127.0.0.1", int(os.environ.get("WORKSHOP_PORT") or 8765)   # tests run a throwaway copy on another port
 OWNER = "Maniatramco"
-REPOS = ["little-kitchen", "muddy-paws-spa", "Book", "Lapi"]
+REPOS = ["little-kitchen", "muddy-paws-spa", "Book", "Lapi"]   # Maniatramco's apps; more are added from Settings ("watched")
+CORE_REPOS = list(REPOS)
+DEFAULT_BLOCKED = ["ManiV91", "nexnura-ai"]
+
+
+def full(repo):
+    """owner/name for a repo key: "Book" -> "Maniatramco/Book", "acme/app" stays."""
+    return repo if "/" in repo else f"{OWNER}/{repo}"
+
+
+def owner_of(repo):
+    return full(repo).split("/", 1)[0]
+
+
+class BlockedOwner(Exception):
+    pass
+
+
+def blocked_owners():
+    try:
+        # SETTINGS_FILE is defined further down (the cloud copy points it at its data folder)
+        with open(globals().get("SETTINGS_FILE") or os.path.join(HERE, "settings.json"), encoding="utf-8") as f:
+            v = json.load(f).get("blocked_owners")
+        return [str(x) for x in v] if isinstance(v, list) else list(DEFAULT_BLOCKED)
+    except Exception:  # noqa: BLE001
+        return list(DEFAULT_BLOCKED)
+
+
+_BLOCK_RE = re.compile(r"^(?:repos|orgs|users)/([^/?]+)", re.I)
+
+
+def guard_path(path):
+    """Never call GitHub for a blocked account or org (Settings > Blocked accounts and orgs)."""
+    m = _BLOCK_RE.match(path.lstrip("/"))
+    if m and m.group(1).lower() in {b.lower() for b in blocked_owners()}:
+        raise BlockedOwner(f"{m.group(1)} is blocked in Settings")
 DISTRO = "Ubuntu"
 REFRESH_SECONDS = 12
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -58,6 +94,7 @@ _etag_lock = threading.Lock()
 
 
 def gh_get(path, token, accept="application/vnd.github+json"):
+    guard_path(path)
     key = (path, accept)
     headers = {"Authorization": "Bearer " + token, "Accept": accept,
                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "local-runners-dashboard"}
@@ -82,6 +119,10 @@ def gh_get(path, token, accept="application/vnd.github+json"):
 
 def gh_send(method, path, token, body=None):
     """Write call (merge / close / comment / delete branch). Returns (status, json)."""
+    try:
+        guard_path(path)
+    except BlockedOwner as e:
+        return 403, {"message": str(e)}
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         "https://api.github.com/" + path, data=data, method=method,
@@ -107,7 +148,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def gh_job_log(repo, job_id, token):
     """Text log of a finished job (GitHub redirects to a signed URL; fetch that without our token)."""
     opener = urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(f"https://api.github.com/repos/{OWNER}/{repo}/actions/jobs/{job_id}/logs",
+    req = urllib.request.Request(f"https://api.github.com/repos/{full(repo)}/actions/jobs/{job_id}/logs",
                                  headers={"Authorization": "Bearer " + token, "User-Agent": "local-runners-dashboard"})
     try:
         opener.open(req, timeout=20)
@@ -207,14 +248,14 @@ def repo_issues(repo, token):
     cached = issue_cache.get(repo)
     if cached and time.time() - cached[0] < 60:
         return cached[1]
-    items = gh_get(f"repos/{OWNER}/{repo}/issues?state=all&per_page=50", token)
+    items = gh_get(f"repos/{full(repo)}/issues?state=all&per_page=50", token)
     by_title = {}
     for it in items:
         by_title.setdefault(it["title"], {"number": it["number"], "url": it["html_url"],
                                           "kind": "PR" if "pull_request" in it else "Issue"})
     # the issue list can lag behind (e.g. during GitHub incidents); issue events are current
     try:
-        for ev in gh_get(f"repos/{OWNER}/{repo}/issues/events?per_page=100", token):
+        for ev in gh_get(f"repos/{full(repo)}/issues/events?per_page=100", token):
             it = ev.get("issue") or {}
             if it.get("title") and it["title"] not in by_title:
                 by_title[it["title"]] = {"number": it["number"], "url": it["html_url"],
@@ -229,7 +270,7 @@ def run_jobs(repo, run_obj, token):
     rid = run_obj["id"]
     if rid in job_cache:
         return job_cache[rid]
-    jobs = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{rid}/jobs?per_page=20", token).get("jobs", [])
+    jobs = gh_get(f"repos/{full(repo)}/actions/runs/{rid}/jobs?per_page=20", token).get("jobs", [])
     slim = [{"name": j["name"], "status": j["status"], "conclusion": j["conclusion"],
              "runner": j.get("runner_name"), "started_at": j.get("started_at"),
              "completed_at": j.get("completed_at"), "url": j.get("html_url"),
@@ -242,8 +283,8 @@ def run_jobs(repo, run_obj, token):
 
 
 def repo_data(repo, token):
-    runners = gh_get(f"repos/{OWNER}/{repo}/actions/runners", token).get("runners", [])
-    runs = gh_get(f"repos/{OWNER}/{repo}/actions/runs?per_page=20", token).get("workflow_runs", [])
+    runners = gh_get(f"repos/{full(repo)}/actions/runners", token).get("runners", [])
+    runs = gh_get(f"repos/{full(repo)}/actions/runs?per_page=20", token).get("workflow_runs", [])
     try:
         issues = repo_issues(repo, token)
     except Exception:  # noqa: BLE001
@@ -322,14 +363,14 @@ def build_snapshot():
             if r.get("pull_requests"):
                 pr = r["pull_requests"][0]
                 link = {"kind": "PR", "number": pr["number"],
-                        "url": f"https://github.com/{OWNER}/{repo}/pull/{pr['number']}"}
+                        "url": f"https://github.com/{full(repo)}/pull/{pr['number']}"}
             elif r.get("display_title") in issues:
                 link = issues[r["display_title"]]
             started = parse_time(r.get("run_started_at"))
             ended = parse_time(r["updated_at"]) if r["status"] == "completed" else datetime.now(timezone.utc)
             runners_used = sorted({j["runner"] for j in jobs if j["runner"]})
             snap["runs"].append({
-                "id": r["id"], "repo": repo, "workflow": r["name"], "title": r.get("display_title"), "event": r["event"],
+                "id": r["id"], "repo": repo, "workflow": r["name"], "title": r.get("display_title"), "event": r["event"], "branch": r.get("head_branch"),
                 "status": r["status"], "conclusion": r["conclusion"], "url": r["html_url"],
                 "link": link, "runners": runners_used, "created_at": r["created_at"],
                 "started_at": r.get("run_started_at"),
@@ -389,11 +430,11 @@ GATE_CONTEXTS = ("ci-ok", "ai-review")   # see gate.py
 
 
 def checks_summary(repo, sha, token):
-    runs = gh_get(f"repos/{OWNER}/{repo}/commits/{sha}/check-runs?per_page=50", token).get("check_runs", [])
+    runs = gh_get(f"repos/{full(repo)}/commits/{sha}/check-runs?per_page=50", token).get("check_runs", [])
     items = [{"name": c["name"], "status": c["status"], "conclusion": c["conclusion"], "url": c["html_url"]}
              for c in runs]
     # merge gate results (commit statuses posted by gate.py on Mani's PC); both must be green to merge
-    st = gh_get(f"repos/{OWNER}/{repo}/commits/{sha}/status?per_page=100", token).get("statuses", [])
+    st = gh_get(f"repos/{full(repo)}/commits/{sha}/status?per_page=100", token).get("statuses", [])
     seen = {}
     for x in st:  # newest first: keep the latest per context
         seen.setdefault(x["context"], x)
@@ -419,9 +460,11 @@ def checks_summary(repo, sha, token):
 
 
 def pr_summary(repo, n, token):
-    pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
-    cstate, _ = checks_summary(repo, pr["head"]["sha"], token)
-    comments = gh_get(f"repos/{OWNER}/{repo}/issues/{n}/comments?per_page=100", token)
+    pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
+    cstate, checks = checks_summary(repo, pr["head"]["sha"], token)
+    # merge gate failed or errored on this commit: the dashboard offers Re-check
+    pr["_gate_bad"] = any(c["name"] in GATE_CONTEXTS and c.get("conclusion") == "failure" for c in checks)
+    comments = gh_get(f"repos/{full(repo)}/issues/{n}/comments?per_page=100", token)
     shots = any("pr-screenshots" in (c.get("body") or "") for c in comments)
     return pr, cstate, shots, len(comments)
 
@@ -481,14 +524,14 @@ def pr_row(repo, p, token):
     else:
         try:
             pr, cstate, shots, _ = pr_summary(repo, p["number"], token)
-            summ = {"checks": cstate, "screenshots": shots, "mergeable": pr.get("mergeable"),
+            summ = {"checks": cstate, "screenshots": shots, "mergeable": pr.get("mergeable"), "gate_bad": pr.get("_gate_bad"),
                     "mergeable_state": pr.get("mergeable_state"), "block": merge_block_reason(pr, cstate)}
         except Exception as e:  # noqa: BLE001
             summ = {"checks": "?", "screenshots": None, "mergeable": None, "mergeable_state": None, "block": str(e)}
         _pr_cache[(repo, p["number"])] = (key, time.time(), summ)
     row = {"kind": "pr", "repo": repo, "number": p["number"], "title": p["title"], "author": p["user"]["login"],
            "created_at": p["created_at"], "updated_at": p["updated_at"], "url": p["html_url"],
-           "labels": [l["name"] for l in p.get("labels", [])], "draft": p.get("draft"), "branch": p["head"]["ref"]}
+           "labels": [l["name"] for l in p.get("labels", [])], "draft": p.get("draft"), "branch": p["head"]["ref"], "base": p["base"]["ref"]}
     row.update(summ)
     return row
 
@@ -497,17 +540,17 @@ def repo_items(repo, token, extra_numbers=()):
     """Open PRs (from the pulls list) + open issues (issues list, plus issues seen in recent runs,
     because GitHub's issue list can lag behind)."""
     seen, out = set(), []
-    pulls = gh_get(f"repos/{OWNER}/{repo}/pulls?state=open&per_page=50", token)
+    pulls = gh_get(f"repos/{full(repo)}/pulls?state=open&per_page=50", token)
     for row in pr_pool.map(lambda p: pr_row(repo, p, token), pulls):
         out.append(row); seen.add(row["number"])
-    for it in gh_get(f"repos/{OWNER}/{repo}/issues?state=open&per_page=50", token):
+    for it in gh_get(f"repos/{full(repo)}/issues?state=open&per_page=50", token):
         if it["number"] not in seen and "pull_request" not in it:
             out.append(issue_row(repo, it, token)); seen.add(it["number"])
     for n in extra_numbers:
         if n in seen:
             continue
         try:
-            it = gh_get(f"repos/{OWNER}/{repo}/issues/{n}", token)
+            it = gh_get(f"repos/{full(repo)}/issues/{n}", token)
         except Exception:  # noqa: BLE001
             continue
         if it["state"] == "open":
@@ -517,7 +560,7 @@ def repo_items(repo, token, extra_numbers=()):
 
 def _old_repo_items(repo, token):
     out = []
-    for it in gh_get(f"repos/{OWNER}/{repo}/issues?state=open&per_page=50", token):
+    for it in gh_get(f"repos/{full(repo)}/issues?state=open&per_page=50", token):
         is_pr = "pull_request" in it
         row = {"kind": "pr" if is_pr else "issue", "repo": repo, "number": it["number"], "title": it["title"],
                "author": it["user"]["login"], "created_at": it["created_at"], "updated_at": it["updated_at"],
@@ -556,11 +599,11 @@ def detail(kind, repo, ident):
         return {"error": f"gh is not logged in as {OWNER}"}
     if repo not in REPOS:
         return {"error": "unknown repo"}
-    full = "application/vnd.github.full+json"
+    full_json = "application/vnd.github.full+json"
     if kind in ("pr", "issue"):
         n = int(ident)
-        issue = gh_get(f"repos/{OWNER}/{repo}/issues/{n}", token, full)
-        comments = gh_get(f"repos/{OWNER}/{repo}/issues/{n}/comments?per_page=100", token, full)
+        issue = gh_get(f"repos/{full(repo)}/issues/{n}", token, full_json)
+        comments = gh_get(f"repos/{full(repo)}/issues/{n}/comments?per_page=100", token, full_json)
         d = {"kind": "pr" if "pull_request" in issue else "issue", "repo": repo, "number": n,
              "title": issue["title"], "state": issue["state"], "author": issue["user"]["login"],
              "created_at": issue["created_at"], "url": issue["html_url"],
@@ -574,9 +617,9 @@ def detail(kind, repo, ident):
                          "body": plan.get("body") or "", "body_html": rewrite_html(plan.get("body_html"), repo),
                          "version": sum(1 for c in comments if (c.get("body") or "").lstrip().startswith("## Task plan"))}
         if d["kind"] == "pr":
-            pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
+            pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
             cstate, checks = checks_summary(repo, pr["head"]["sha"], token)
-            files = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}/files?per_page=100", token)
+            files = gh_get(f"repos/{full(repo)}/pulls/{n}/files?per_page=100", token)
             d.update(merged=pr.get("merged"), draft=pr.get("draft"), mergeable=pr.get("mergeable"),
                      mergeable_state=pr.get("mergeable_state"), branch=pr["head"]["ref"],
                      base=pr["base"]["ref"], additions=pr.get("additions"), deletions=pr.get("deletions"),
@@ -589,8 +632,8 @@ def detail(kind, repo, ident):
         return d
     if kind == "run":
         rid = int(ident)
-        r = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{rid}", token)
-        jobs = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{rid}/jobs?per_page=20", token).get("jobs", [])
+        r = gh_get(f"repos/{full(repo)}/actions/runs/{rid}", token)
+        jobs = gh_get(f"repos/{full(repo)}/actions/runs/{rid}/jobs?per_page=20", token).get("jobs", [])
         d = {"kind": "run", "repo": repo, "id": rid, "title": r.get("display_title"), "workflow": r["name"],
              "event": r["event"], "status": r["status"], "conclusion": r["conclusion"], "url": r["html_url"],
              "created_at": r["created_at"], "started_at": r.get("run_started_at"), "updated_at": r["updated_at"],
@@ -627,7 +670,7 @@ def proxy_image(repo, path_):
         return None, None
     token = token_cached()
     from urllib.parse import quote
-    req = urllib.request.Request(f"https://raw.githubusercontent.com/{OWNER}/{repo}/{quote(path_)}",
+    req = urllib.request.Request(f"https://raw.githubusercontent.com/{full(repo)}/{quote(path_)}",
                                  headers={"Authorization": "Bearer " + token, "User-Agent": "local-runners-dashboard"})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
@@ -655,8 +698,8 @@ def act(body):
         for lb in labels:
             ensure_label(repo, lb, token)
         issue_body = (f"**Type:** {kind}\n**Model:** {model}\n**Planning:** {'skipped (tiny fix)' if skip_plan else 'plan first, then build'}"
-                      f"\n\n{text}\n\n_Created from the Workshop dashboard._")
-        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues", token, {"title": title[:200], "body": issue_body, "labels": labels})
+                      + f"\n\n{text}\n\n_Created from the Workshop dashboard._")
+        code, res = gh_send("POST", f"repos/{full(repo)}/issues", token, {"title": title[:200], "body": issue_body, "labels": labels})
         if code != 201:
             return code, {"message": "Could not create the task: " + str(res.get("message"))}
         watch_new_issue(repo, res["number"], res["title"], res["created_at"])
@@ -667,7 +710,7 @@ def act(body):
         text = (body.get("text") or "").strip()
         if not text:
             return 400, {"message": "Comment is empty."}
-        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/comments", token, {"body": text})
+        code, res = gh_send("POST", f"repos/{full(repo)}/issues/{n}/comments", token, {"body": text})
         return code, {"message": "Comment posted." if code == 201 else res.get("message"), "url": res.get("html_url")}
     if action in ("approve", "request_changes", "edit_plan"):
         from urllib.parse import quote
@@ -675,70 +718,70 @@ def act(body):
         if action == "request_changes":
             if not text:
                 return 400, {"message": "Write what should change."}
-            code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/comments", token, {"body": text})
+            code, res = gh_send("POST", f"repos/{full(repo)}/issues/{n}/comments", token, {"body": text})
             return code, {"message": "Sent. Claude will post a revised plan." if code == 201 else res.get("message")}
         if action == "edit_plan":
             if len(text) < 10:
                 return 400, {"message": "The plan is empty."}
-            code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/comments", token,
+            code, res = gh_send("POST", f"repos/{full(repo)}/issues/{n}/comments", token,
                                 {"body": "## Task plan (edited by Mani)\n\n" + text})
             if code != 201:
                 return code, {"message": "Could not post the plan: " + str(res.get("message"))}
         ensure_label(repo, "approved", token)
-        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/labels", token, {"labels": ["approved"]})
-        gh_send("DELETE", f"repos/{OWNER}/{repo}/issues/{n}/labels/{quote('needs-approval')}", token)
+        code, res = gh_send("POST", f"repos/{full(repo)}/issues/{n}/labels", token, {"labels": ["approved"]})
+        gh_send("DELETE", f"repos/{full(repo)}/issues/{n}/labels/{quote('needs-approval')}", token)
         return code, {"message": ("Edited plan posted and approved. Claude starts building." if action == "edit_plan"
                                   else "Approved. Claude starts building.") if code == 200 else res.get("message")}
     if action == "start_claude":
-        issue = gh_get(f"repos/{OWNER}/{repo}/issues/{n}", token)
+        issue = gh_get(f"repos/{full(repo)}/issues/{n}", token)
         model = body.get("model")
         if model in MODEL_LABELS:
             # swap the model label: remove any other model:* label, add the picked one
             from urllib.parse import quote
             for l in issue.get("labels", []):
                 if l["name"].startswith("model:") and l["name"] != MODEL_LABELS[model][0]:
-                    gh_send("DELETE", f"repos/{OWNER}/{repo}/issues/{n}/labels/{quote(l['name'])}", token)
+                    gh_send("DELETE", f"repos/{full(repo)}/issues/{n}/labels/{quote(l['name'])}", token)
             ensure_label(repo, MODEL_LABELS[model][0], token)
-            gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/labels", token, {"labels": [MODEL_LABELS[model][0]]})
+            gh_send("POST", f"repos/{full(repo)}/issues/{n}/labels", token, {"labels": [MODEL_LABELS[model][0]]})
         if any(l["name"] == "claude" for l in issue.get("labels", [])):
             # adding a label that is already there fires no event: take it off first
-            gh_send("DELETE", f"repos/{OWNER}/{repo}/issues/{n}/labels/claude", token)
-        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/labels", token, {"labels": ["claude"]})
+            gh_send("DELETE", f"repos/{full(repo)}/issues/{n}/labels/claude", token)
+        code, res = gh_send("POST", f"repos/{full(repo)}/issues/{n}/labels", token, {"labels": ["claude"]})
         return code, {"message": "Asked Claude to start (added the claude label)." if code == 200 else res.get("message")}
     if action == "close":
-        code, res = gh_send("PATCH", f"repos/{OWNER}/{repo}/issues/{n}", token, {"state": "closed"})
+        code, res = gh_send("PATCH", f"repos/{full(repo)}/issues/{n}", token, {"state": "closed"})
         return code, {"message": "Closed." if code == 200 else res.get("message")}
     if action == "recheck":   # run the merge gate again on the PR's current commit
         import gate
-        pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
+        pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
         gate.recheck(repo, pr["head"]["sha"], token)
         return 200, {"message": "The PC will check this PR again (build, tests and Claude review)."}
     if action == "merge":
-        pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
+        pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
         cstate, _ = checks_summary(repo, pr["head"]["sha"], token)
         reason = merge_block_reason(pr, cstate)
         if reason:
             return 409, {"message": "Not merged: " + reason}
         # main moved on since the checks ran: bring the PR up to date so the gate checks the combined code
-        base_now = gh_get(f"repos/{OWNER}/{repo}/compare/{pr['base']['ref']}...{pr['head']['sha']}", token)
+        base_now = gh_get(f"repos/{full(repo)}/compare/{pr['base']['ref']}...{pr['head']['sha']}", token)
         if base_now.get("behind_by", 0) > 0:
-            uc, ures = gh_send("PUT", f"repos/{OWNER}/{repo}/pulls/{n}/update-branch", token,
+            uc, ures = gh_send("PUT", f"repos/{full(repo)}/pulls/{n}/update-branch", token,
                                {"expected_head_sha": pr["head"]["sha"]})
             if uc != 202:
                 return 409, {"message": "Not merged: main has new commits and the PR could not be updated: "
                              + str(ures.get("message"))}
             return 409, {"message": "Not merged yet: main had new commits, so the PR was updated with them. "
                          "The PC checks the updated PR again; merge when both checks are green."}
-        code, res = gh_send("PUT", f"repos/{OWNER}/{repo}/pulls/{n}/merge", token,
+        code, res = gh_send("PUT", f"repos/{full(repo)}/pulls/{n}/merge", token,
                             {"merge_method": "squash", "sha": pr["head"]["sha"]})
         if code == 409:
             return 409, {"message": "Not merged: the PR changed while merging. Wait for the checks on the new commit."}
         if code != 200:
             return code, {"message": "Merge failed: " + str(res.get("message"))}
         msg = "Merged (squash)."
-        if pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == f"{OWNER}/{repo}":
+        if pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == full(repo):
             from urllib.parse import quote
-            dc, dres = gh_send("DELETE", f"repos/{OWNER}/{repo}/git/refs/heads/{quote(pr['head']['ref'])}", token)
+            dc, dres = gh_send("DELETE", f"repos/{full(repo)}/git/refs/heads/{quote(pr['head']['ref'])}", token)
             msg += " Branch deleted." if dc == 204 else f" Branch not deleted: {dres.get('message')}"
         return 200, {"message": msg}
     return 400, {"message": "unknown action"}
@@ -929,7 +972,7 @@ def claude_trigger(repo, r, issue_n, token):
     res = None
     try:
         if issue_n and r["event"] == "issues":
-            evs = gh_get(f"repos/{OWNER}/{repo}/issues/{issue_n}/events?per_page=100", token)
+            evs = gh_get(f"repos/{full(repo)}/issues/{issue_n}/events?per_page=100", token)
             near = [e for e in evs if e.get("event") in ("labeled", "unlabeled", "reopened")
                     and -20 <= (created - parse_time(e["created_at"])).total_seconds() <= 3]
             lab = next((e for e in reversed(near) if e.get("event") == "labeled"), None)
@@ -940,7 +983,7 @@ def claude_trigger(repo, r, issue_n, token):
         elif issue_n and r["event"] == "issue_comment":
             from datetime import timedelta
             since = (created - timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            cs = gh_get(f"repos/{OWNER}/{repo}/issues/{issue_n}/comments?since={since}&per_page=50", token)
+            cs = gh_get(f"repos/{full(repo)}/issues/{issue_n}/comments?since={since}&per_page=50", token)
             c = next((c for c in reversed(cs) if (created - parse_time(c["created_at"])).total_seconds() >= -3
                       and c["user"]["login"] == who), None)
             if c:
@@ -1095,6 +1138,125 @@ def group_by_issue(tasks):
     return out
 
 
+CLAUDE_APP_SLUGS = ("claude", "claude-code", "anthropic-claude")
+
+
+def context_api(kind, q):
+    """Read-only lookups for the Org > Repo > Branch switcher. Blocked owners are never called (guard_path)."""
+    token = token_cached()
+    blocked = settings()["blocked_owners"]
+    if kind == "owners":
+        me = gh_get("user", token)
+        orgs = gh_get("user/orgs?per_page=100", token)
+        owners = [{"login": me["login"], "type": "User", "you": True}] + [{"login": o["login"], "type": "Organization"} for o in orgs]
+        known = {o["login"].lower() for o in owners}
+        for b in blocked:      # listed so Mani sees them, never looked up
+            if b.lower() not in known:
+                owners.append({"login": b, "type": "?"})
+        for o in owners:
+            o["blocked"] = o["login"].lower() in {b.lower() for b in blocked}
+        return {"owners": owners}
+    owner = q.get("owner", "")
+    guard_path(f"users/{owner}")
+    if kind == "repos":
+        me = gh_get("user", token)["login"]
+        path = "user/repos?affiliation=owner&per_page=100&sort=pushed" if owner.lower() == me.lower() else f"orgs/{owner}/repos?per_page=100&sort=pushed"
+        rs = gh_get(path, token)
+        return {"repos": [{"name": r["name"], "full": r["full_name"], "private": r["private"], "default_branch": r["default_branch"],
+                           "pushed_at": r.get("pushed_at"), "archived": r.get("archived"),
+                           "key": r["name"] if r["owner"]["login"] == OWNER else r["full_name"],
+                           "watched": (r["name"] if r["owner"]["login"] == OWNER else r["full_name"]) in REPOS}
+                          for r in rs if r["owner"]["login"].lower() == owner.lower()]}
+    repo = q.get("repo", "")
+    fr = f"{owner}/{repo}"
+    guard_path(f"repos/{fr}")
+    if kind == "branches":
+        info = gh_get(f"repos/{fr}", token)
+        default = info["default_branch"]
+        query = ('query($o:String!,$n:String!){repository(owner:$o,name:$n){refs(refPrefix:"refs/heads/",first:30,'
+                 'orderBy:{field:TAG_COMMIT_DATE,direction:DESC}){nodes{name target{... on Commit{committedDate}}}}}}')
+        code, res = gh_send("POST", "graphql", token, {"query": query, "variables": {"o": owner, "n": repo}})
+        nodes = (((res or {}).get("data") or {}).get("repository") or {}).get("refs", {}).get("nodes", []) if code == 200 else []
+        names = [n["name"] for n in nodes]
+        dates = {n["name"]: (n.get("target") or {}).get("committedDate") for n in nodes}
+        order = [default] + sorted([n for n in names if n != default], key=lambda n: dates.get(n) or "", reverse=True)
+        return {"default": default, "branches": [{"name": n, "default": n == default, "date": dates.get(n)} for n in order]}
+    if kind == "ready":
+        return ready_check(owner, repo, token)
+    raise ValueError("unknown lookup")
+
+
+def ready_check(owner, repo, token):
+    """Can the Workshop flow run on this repo? Read-only checks with what Mani has to do for each missing piece."""
+    fr = f"{owner}/{repo}"
+    info = gh_get(f"repos/{fr}", token)
+    default = info["default_branch"]
+    try:
+        wfs = {w["name"] for w in gh_get(f"repos/{fr}/contents/.github/workflows?ref={default}", token)}
+    except Exception:  # noqa: BLE001
+        wfs = set()
+    try:
+        root = {x["name"] for x in gh_get(f"repos/{fr}/contents?ref={default}", token)}
+    except Exception:  # noqa: BLE001
+        root = set()
+    android = bool(root & {"android", "capacitor.config.json", "capacitor.config.ts", "build.gradle", "settings.gradle"})
+    checks = []
+    for wf in ("claude-issue-autofix.yml", "claude-mention.yml", "pr-screenshots.yml"):
+        checks.append({"id": wf, "label": f"{wf} on {default}", "ok": wf in wfs, "fix": "fact",
+                       "help": "Fact only. The dashboard doesn't add workflow files."})
+    if android:
+        has = {"play-release.yml", "play-promote.yml"} <= wfs
+        checks.append({"id": "play", "label": "Play Store workflows (Android app)", "ok": has, "fix": "manual",
+                       "help": "Use the play-store-publish setup for this app (signing key and Play account are needed)."})
+    # Claude GitHub App: is this repo among its installation's repositories?
+    app_ok, inst_url = None, "https://github.com/apps/claude/installations/new"
+    try:
+        insts = gh_get("user/installations?per_page=100", token).get("installations", [])
+        inst = next((i for i in insts if i.get("app_slug") in CLAUDE_APP_SLUGS and i["account"]["login"].lower() == owner.lower()), None)
+        if inst:
+            inst_url = inst.get("html_url") or inst_url
+            if inst.get("repository_selection") == "all":
+                app_ok = True
+            else:
+                rs = gh_get(f"user/installations/{inst['id']}/repositories?per_page=100", token).get("repositories", [])
+                app_ok = any(r["full_name"].lower() == fr.lower() for r in rs)
+        else:
+            app_ok = False
+    except Exception:  # noqa: BLE001
+        app_ok = None
+    app_detail = ""
+    if app_ok is not True:
+        # this token may not see app installations; evidence instead: has claude[bot] commented in this repo?
+        try:
+            cs = gh_get(f"repos/{fr}/issues/comments?per_page=50&sort=created&direction=desc", token)
+            if any((c.get("user") or {}).get("login") == "claude[bot]" for c in cs):
+                app_ok, app_detail = True, "seen: claude[bot] commented here"
+            else:
+                app_ok, app_detail = None, "can't check with this token, and no claude[bot] activity seen here yet"
+        except Exception:  # noqa: BLE001
+            pass
+    checks.append({"id": "app", "detail": app_detail, "label": "Claude GitHub App installed on this repo", "ok": app_ok, "fix": "manual", "url": inst_url,
+                   "help": "Open the Claude app's installation page and add this repository to it."})
+    try:
+        secrets = {x["name"] for x in gh_get(f"repos/{fr}/actions/secrets?per_page=100", token).get("secrets", [])}
+        sec_ok = "CLAUDE_CODE_OAUTH_TOKEN" in secrets or "ANTHROPIC_API_KEY" in secrets
+    except Exception:  # noqa: BLE001
+        sec_ok = None
+    checks.append({"id": "secret", "label": "CLAUDE_CODE_OAUTH_TOKEN secret (checked by name only)", "ok": sec_ok, "fix": "manual",
+                   "url": f"https://github.com/{fr}/settings/secrets/actions/new",
+                   "help": "On your PC run: claude setup-token  — then add the token as a repository secret named CLAUDE_CODE_OAUTH_TOKEN."})
+    try:
+        rn = gh_get(f"repos/{fr}/actions/runners", token).get("runners", [])
+        online = [r["name"] for r in rn if r["status"] == "online"]
+    except Exception:  # noqa: BLE001
+        online = None
+    checks.append({"id": "runners", "label": "Self-hosted runners online", "ok": bool(online) if online is not None else None,
+                   "detail": ", ".join(online or []), "fix": "manual",
+                   "url": f"https://github.com/{fr}/settings/actions/runners/new?arch=x64&os=linux",
+                   "help": f"On your PC (PowerShell, as you): wsl -d Ubuntu -u runner -- bash ~/add-runner.sh {owner} {repo}  — or follow the page's 'New self-hosted runner' steps inside WSL Ubuntu."})
+    return {"repo": fr, "default_branch": default, "android": android, "checks": checks, "ready": all(c["ok"] for c in checks)}
+
+
 def flows():
     with state_lock:
         snap = state["snapshot"]
@@ -1106,7 +1268,7 @@ def flows():
     # fresh list of runs from GitHub every call (ETag answers are free), so new/queued tasks show within ~2 s
     def latest(repo):
         try:
-            return repo, gh_get(f"repos/{OWNER}/{repo}/actions/runs?per_page=10", token).get("workflow_runs", [])
+            return repo, gh_get(f"repos/{full(repo)}/actions/runs?per_page=10", token).get("workflow_runs", [])
         except Exception:  # noqa: BLE001
             return repo, []
     fresh_runs = dict(pr_pool.map(latest, REPOS)) if token else {}
@@ -1161,7 +1323,7 @@ def flows():
             link = None
             if r.get("pull_requests"):
                 n = r["pull_requests"][0]["number"]
-                link = {"kind": "PR", "number": n, "url": f"https://github.com/{OWNER}/{repo}/pull/{n}"}
+                link = {"kind": "PR", "number": n, "url": f"https://github.com/{full(repo)}/pull/{n}"}
             else:
                 link = titles.get((repo, r.get("display_title"))) or issue_maps[repo].get(r.get("display_title"))
             started = parse_time(r.get("run_started_at") or r["created_at"])
@@ -1266,6 +1428,10 @@ def settings():
     # auto_retry stays off until Mani switches it on: it lets the dashboard add the claude label by itself
     st = {"auto_retry": False, "default_model": "sonnet", **load_json(SETTINGS_FILE, {})}
     pm = st.get("plan_mode") if isinstance(st.get("plan_mode"), dict) else {}
+    st["blocked_owners"] = st["blocked_owners"] if isinstance(st.get("blocked_owners"), list) else list(DEFAULT_BLOCKED)
+    st["watched"] = [w for w in (st.get("watched") or []) if isinstance(w, str) and "/" in w]
+    ctx = st.get("context") if isinstance(st.get("context"), dict) else {}
+    st["context"] = {"owner": ctx.get("owner") or None, "repo": ctx.get("repo") or None, "branch": ctx.get("branch") or None}
     st["plan_mode"] = {"global": "off" if pm.get("global") == "off" else "on",
                        "apps": {r: (pm.get("apps") or {}).get(r, "inherit") for r in REPOS}}
     st.pop("plan_first", None)
@@ -1282,20 +1448,33 @@ def plan_mode_for(repo, st=None):
 def public_settings():
     st = settings()
     return {"default_model": st["default_model"], "plan_mode": st["plan_mode"],
-            "plan_mode_effective": {r: plan_mode_for(r, st) for r in REPOS}}
+            "plan_mode_effective": {r: plan_mode_for(r, st) for r in REPOS},
+            "blocked_owners": st["blocked_owners"], "watched": st["watched"], "context": st["context"],
+            "repos": list(REPOS), "owner": OWNER}
+
+
+def apply_watched():
+    """REPOS = the 4 apps + repos Mani chose to watch (owner/name), never one of a blocked owner."""
+    st = settings()
+    blocked = {b.lower() for b in st["blocked_owners"]}
+    want = CORE_REPOS + [w for w in st["watched"] if w.split("/")[0].lower() not in blocked and w not in CORE_REPOS]
+    REPOS[:] = want
+
+
+apply_watched()   # at import: REPOS = the 4 apps + watched repos from settings.json
 
 
 def repo_plan_variable(repo, token):
     """What GitHub really has: the repo variable CLAUDE_PLAN_MODE (None = missing, which the workflow treats as on)."""
-    code, res = gh_send("GET", f"repos/{OWNER}/{repo}/actions/variables/CLAUDE_PLAN_MODE", token)
+    code, res = gh_send("GET", f"repos/{full(repo)}/actions/variables/CLAUDE_PLAN_MODE", token)
     return res.get("value") if code == 200 else None
 
 
 def set_repo_plan_variable(repo, mode, token):
-    code, res = gh_send("PATCH", f"repos/{OWNER}/{repo}/actions/variables/CLAUDE_PLAN_MODE", token,
+    code, res = gh_send("PATCH", f"repos/{full(repo)}/actions/variables/CLAUDE_PLAN_MODE", token,
                         {"name": "CLAUDE_PLAN_MODE", "value": mode})
     if code == 404:
-        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/actions/variables", token, {"name": "CLAUDE_PLAN_MODE", "value": mode})
+        code, res = gh_send("POST", f"repos/{full(repo)}/actions/variables", token, {"name": "CLAUDE_PLAN_MODE", "value": mode})
     return code in (201, 204), (res or {}).get("message")
 
 
@@ -1311,10 +1490,10 @@ def ensure_label(repo, name, token):
     if (repo, name) in _labels_ok:
         return
     from urllib.parse import quote
-    code, _ = gh_send("GET", f"repos/{OWNER}/{repo}/labels/{quote(name)}", token)
+    code, _ = gh_send("GET", f"repos/{full(repo)}/labels/{quote(name)}", token)
     if code == 404:
         color, desc = (MODEL_LABELS.get(name[6:], (None, "5319E7", ""))[1:] if name.startswith("model:") else FLOW_LABELS.get(name, ("BFD4F2", "")))
-        gh_send("POST", f"repos/{OWNER}/{repo}/labels", token, {"name": name, "color": color, "description": desc})
+        gh_send("POST", f"repos/{full(repo)}/labels", token, {"name": name, "color": color, "description": desc})
     _labels_ok.add((repo, name))
 
 
@@ -1345,7 +1524,7 @@ def watchdog_scan():
     # pick up issues opened on GitHub too (events are current even when the issue list lags)
     for repo in REPOS:
         try:
-            for ev in gh_get(f"repos/{OWNER}/{repo}/issues/events?per_page=50", token):
+            for ev in gh_get(f"repos/{full(repo)}/issues/events?per_page=50", token):
                 it = ev.get("issue") or {}
                 if ("pull_request" in it or not it.get("number") or it.get("user", {}).get("login") != OWNER
                         or (now - parse_time(it["created_at"])).total_seconds() > 3600):
@@ -1359,14 +1538,14 @@ def watchdog_scan():
             continue
         repo, n = e["repo"], e["number"]
         try:
-            issue = gh_get(f"repos/{OWNER}/{repo}/issues/{n}", token)
+            issue = gh_get(f"repos/{full(repo)}/issues/{n}", token)
             if issue["state"] != "open":
                 e["state"] = "closed"; continue
-            runs = gh_get(f"repos/{OWNER}/{repo}/actions/runs?per_page=30", token).get("workflow_runs", [])
+            runs = gh_get(f"repos/{full(repo)}/actions/runs?per_page=30", token).get("workflow_runs", [])
             started = any(r.get("display_title") == issue["title"] and r["name"] == "Claude auto-fix issues"
                           and r.get("conclusion") != "skipped" for r in runs)
-            prs = gh_get(f"repos/{OWNER}/{repo}/pulls?state=all&head={OWNER}:claude/issue-{n}", token)
-            comments = gh_get(f"repos/{OWNER}/{repo}/issues/{n}/comments?per_page=30", token)
+            prs = gh_get(f"repos/{full(repo)}/pulls?state=all&head={OWNER}:claude/issue-{n}", token)
+            comments = gh_get(f"repos/{full(repo)}/issues/{n}/comments?per_page=30", token)
             bot = any(c["user"]["login"] == "claude[bot]" for c in comments)
             if started or prs or bot:
                 e["state"] = "started"; continue
@@ -1376,7 +1555,7 @@ def watchdog_scan():
             e["state"] = "not_started"
             has_label = any(l["name"] == "claude" for l in issue.get("labels", []))
             if settings()["auto_retry"] and not e["retried"] and not has_label:
-                code, _ = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/labels", token, {"labels": ["claude"]})
+                code, _ = gh_send("POST", f"repos/{full(repo)}/issues/{n}/labels", token, {"labels": ["claude"]})
                 e["retried"] = code == 200
                 e["retried_at"] = now.isoformat()
                 if code == 200:
@@ -1409,7 +1588,7 @@ def watchdog_tasks():
                "retrying": "GitHub didn't start this, so the dashboard added the claude label to retry"}[e["state"]]
         out.append({"id": None, "issue": e["number"], "repo": e["repo"], "workflow": "New task", "title": e["title"],
                     "link": {"kind": "Issue", "number": e["number"],
-                             "url": f"https://github.com/{OWNER}/{e['repo']}/issues/{e['number']}"},
+                             "url": f"https://github.com/{full(e['repo'])}/issues/{e['number']}"},
                     "runner": None, "status": "received", "stage": 0,
                     "label": {"received": "Received", "not_started": "Not started", "retrying": "Retrying"}[e["state"]],
                     "detail": det, "failed": e["state"] == "not_started", "claude": True, "claude_now": False,
@@ -1433,8 +1612,8 @@ def pending_release_pr(repo, token):
         return cached[1]
     found = None
     try:
-        for p in gh_get(f"repos/{OWNER}/{repo}/pulls?state=open&per_page=50", token):
-            files = gh_get(f"repos/{OWNER}/{repo}/pulls/{p['number']}/files?per_page=100", token)
+        for p in gh_get(f"repos/{full(repo)}/pulls?state=open&per_page=50", token):
+            files = gh_get(f"repos/{full(repo)}/pulls/{p['number']}/files?per_page=100", token)
             if any(f["filename"].endswith(".github/workflows/play-release.yml") for f in files):
                 found = p["number"]
                 break
@@ -1446,7 +1625,7 @@ def pending_release_pr(repo, token):
 
 def on_main(repo, path, token):
     try:
-        gh_get(f"repos/{OWNER}/{repo}/contents/{path}?ref=main", token)
+        gh_get(f"repos/{full(repo)}/contents/{path}?ref=main", token)
         return True
     except urllib.error.HTTPError as e:
         if e.code == 404:
@@ -1461,7 +1640,7 @@ def release_summary(repo, token):
     if not has_rel and repo not in RELEASE_REPOS:
         return None
     has_promote = on_main(repo, ".github/workflows/play-promote.yml", token)
-    main = gh_get(f"repos/{OWNER}/{repo}/commits/main", token)
+    main = gh_get(f"repos/{full(repo)}/commits/main", token)
     out = {"repo": repo, "workflow": "Play Store release", "on_main": has_rel, "has_promote": has_promote, "run": None,
            "main_sha": main["sha"], "main_title": (main["commit"]["message"] or "").split("\n")[0][:120],
            "last_success": None, "in_progress": False}
@@ -1470,7 +1649,7 @@ def release_summary(repo, token):
         out["pending_pr"] = prn
         out["block"] = f"Workflow not on main yet (merge PR #{prn})" if prn else "Workflow not on main yet"
         return out
-    runs = gh_get(f"repos/{OWNER}/{repo}/actions/workflows/play-release.yml/runs?per_page=10", token).get("workflow_runs", [])
+    runs = gh_get(f"repos/{full(repo)}/actions/workflows/play-release.yml/runs?per_page=10", token).get("workflow_runs", [])
     out["in_progress"] = any(x["status"] != "completed" for x in runs)
     for x in runs:
         if x["status"] == "completed" and x["conclusion"] == "success":
@@ -1552,7 +1731,7 @@ def release_info(repo, r, token):
         info = {"version_code": None, "tester_link": None}
         if True:
             try:
-                jobs = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{r['id']}/jobs", token).get("jobs", [])
+                jobs = gh_get(f"repos/{full(repo)}/actions/runs/{r['id']}/jobs", token).get("jobs", [])
                 txt = "\n".join(gh_job_log(repo, j["id"], token) for j in jobs[:2])
                 def key(k, pat=r"(\S+)"):
                     # the workflow prints plain lines like "versionCode=1003"; skip the echo of the command itself
@@ -1594,7 +1773,7 @@ def dispatch_release(body, token):
             return 409, {"message": (rs or {}).get("block") or "Workflow not on main yet."}
         if rs.get("block"):
             return 409, {"message": rs["block"]}
-        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/actions/workflows/play-release.yml/dispatches", token,
+        code, res = gh_send("POST", f"repos/{full(repo)}/actions/workflows/play-release.yml/dispatches", token,
                             {"ref": "main", "inputs": {"track": track}})
         if code == 404:
             return 409, {"message": "Workflow not on main yet."}
@@ -1611,7 +1790,7 @@ def dispatch_release(body, token):
         inputs = {"from": frm, "to": to}
         if vc.isdigit():
             inputs["version_code"] = vc
-        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/actions/workflows/play-promote.yml/dispatches", token,
+        code, res = gh_send("POST", f"repos/{full(repo)}/actions/workflows/play-promote.yml/dispatches", token,
                             {"ref": "main", "inputs": inputs})
         return (200, {"message": f"Promoting {repo} from {frm} to {to}."}) if code == 204 \
             else (code, {"message": "GitHub refused: " + str(res.get("message"))})
@@ -1708,8 +1887,8 @@ def claude_session(repo, run_id):
     token = token_cached()
     if repo not in REPOS:
         return {"error": "unknown repo"}
-    r = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{int(run_id)}", token)
-    jobs = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{int(run_id)}/jobs?per_page=20", token).get("jobs", [])
+    r = gh_get(f"repos/{full(repo)}/actions/runs/{int(run_id)}", token)
+    jobs = gh_get(f"repos/{full(repo)}/actions/runs/{int(run_id)}/jobs?per_page=20", token).get("jobs", [])
     # plan-first workflows start with a short "route" job: show the Claude job (plan/build), not the router
     work = [j for j in jobs if j["name"] not in ("route",) and j.get("conclusion") != "skipped"] or jobs
     job = next((j for j in work if j["status"] == "in_progress"), None) or (work[-1] if work else None)
@@ -1741,10 +1920,10 @@ def claude_session(repo, run_id):
                 if link.get("kind") == "PR":
                     prn = link["number"]
                 else:
-                    prs = gh_get(f"repos/{OWNER}/{repo}/pulls?state=all&head={OWNER}:claude/issue-{link['number']}", token)
+                    prs = gh_get(f"repos/{full(repo)}/pulls?state=all&head={OWNER}:claude/issue-{link['number']}", token)
                     prn = prs[0]["number"] if prs else None
                 if prn:
-                    files = gh_get(f"repos/{OWNER}/{repo}/pulls/{prn}/files?per_page=100", token)
+                    files = gh_get(f"repos/{full(repo)}/pulls/{prn}/files?per_page=100", token)
                     sess["files"] = [f["filename"] for f in files if "pr-screenshots" not in f["filename"]][:40]
                     sess["files_from_pr"] = prn
             except Exception:  # noqa: BLE001
@@ -1969,6 +2148,16 @@ class Handler(BaseHTTPRequestHandler):
                         "auto_retry": settings()["auto_retry"],
                         "settings": public_settings()}
             return self._send(200, body)
+        if self.path.startswith("/api/context/"):
+            from urllib.parse import parse_qs, urlparse
+            u = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            try:
+                return self._send(200, context_api(u.path.rsplit("/", 1)[1], q))
+            except BlockedOwner as e:
+                return self._send(403, {"error": str(e), "blocked": True})
+            except Exception as e:  # noqa: BLE001
+                return self._send(200, {"error": str(e)})
         if self.path == "/api/settings":
             token = token_cached()
             live = {}
@@ -2046,6 +2235,19 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("default_model") in MODEL_LABELS:
                 st["default_model"] = body["default_model"]
             before = public_settings()["plan_mode_effective"]
+            if isinstance(body.get("blocked_owners"), list):
+                cur = settings()["blocked_owners"]
+                new = [str(x).strip() for x in body["blocked_owners"] if str(x).strip()]
+                removed = [b for b in cur if b.lower() not in {n.lower() for n in new}]
+                for b in removed:
+                    if body.get("confirm_unblock") != b:
+                        return self._send(400, {"message": f"Type {b} to unblock it."})
+                st["blocked_owners"] = new
+            if isinstance(body.get("watched"), list):
+                st["watched"] = [w for w in body["watched"] if isinstance(w, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", w)]
+            if isinstance(body.get("context"), dict):
+                c = body["context"]
+                st["context"] = {k: (str(c.get(k))[:100] if c.get(k) else None) for k in ("owner", "repo", "branch")}
             pm = body.get("plan_mode")
             if isinstance(pm, dict):
                 g = pm.get("global") if pm.get("global") in ("on", "off") else settings()["plan_mode"]["global"]
@@ -2053,6 +2255,8 @@ class Handler(BaseHTTPRequestHandler):
                 st["plan_mode"] = {"global": g, "apps": apps}
                 st.pop("plan_first", None)
             save_json(SETTINGS_FILE, st)
+            apply_watched()
+            wake.set()
             after = public_settings()
             # Mani confirmed in the page: set the repo variable for each app whose plan mode changed
             results = {}
