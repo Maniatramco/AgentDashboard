@@ -149,5 +149,26 @@ class Coordinator(unittest.TestCase):
         self.assertEqual(c["done"][0]["outcome"], "failed")
 
 
+class Installer(unittest.TestCase):
+    def test_crlf_checkout_still_installs_lf(self):
+        import base64, re as _re
+        src = open(os.path.join(HERE, "..", "app", "server.py")).read()
+        script = _re.search(r"INSTALL_QUEUE_SCRIPT = r\'\'\'(.*?)\'\'\'", src, _re.S).group(1)
+        t = tempfile.mkdtemp()
+        crlf = os.path.join(t, "build-queue.sh")
+        with open(TOOL, "rb") as f, open(crlf, "wb") as g:
+            g.write(f.read().replace(b"\n", b"\r\n"))
+        sent = {}
+        S.QUEUE_TOOL = crlf
+        S.run = lambda args, timeout=30, text=True: (sent.update(args=args) or (0, ""))
+        S.install_queue_tool()
+        b64 = sent["args"][sent["args"].index("q") + 2]
+        self.assertNotIn(b"\r", base64.b64decode(b64))
+        script = script.replace("/home/* /root", t + "/nohome")
+        r = subprocess.run(["bash", "-c", script, "q", t + "/q", b64, "x"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(b"\r", open(t + "/q/queue.sh", "rb").read())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

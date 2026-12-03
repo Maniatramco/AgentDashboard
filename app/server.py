@@ -1154,7 +1154,8 @@ def install_queue_tool():
     """Put build-queue.sh where the builds find it in WSL (/var/tmp/workshop-build-queue/queue.sh). Safe to repeat."""
     try:
         with open(QUEUE_TOOL, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode()
+            # git on Windows may check .sh out with CRLF; bash can't run that ($'\r': command not found)
+            b64 = base64.b64encode(f.read().replace(b"\r\n", b"\n")).decode()
     except OSError:
         return False
     code, _ = run(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "bash", "-c", INSTALL_QUEUE_SCRIPT, "q", QUEUE_DIR, b64, GRADLE_CAP],
@@ -1175,7 +1176,7 @@ INSTALL_QUEUE_SCRIPT = r'''
 set -e
 D="$1"
 mkdir -p "$D" && chmod 1777 "$D"
-echo "$2" | base64 -d > "$D/.queue.sh.new" && chmod 755 "$D/.queue.sh.new" && mv -f "$D/.queue.sh.new" "$D/queue.sh"
+echo "$2" | base64 -d | tr -d '\r' > "$D/.queue.sh.new" && bash -n "$D/.queue.sh.new" && chmod 755 "$D/.queue.sh.new" && mv -f "$D/.queue.sh.new" "$D/queue.sh"
 CAP="$3"
 for h in /home/* /root; do
   [ -d "$h" ] || continue
