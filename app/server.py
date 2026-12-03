@@ -547,6 +547,11 @@ def detail(kind, repo, ident):
              "body_html": rewrite_html(issue.get("body_html"), repo),
              "comments": [{"author": c["user"]["login"], "created_at": c["created_at"], "url": c["html_url"],
                            "body_html": rewrite_html(c.get("body_html"), repo)} for c in comments]}
+        plan = latest_plan(comments)
+        if plan:
+            d["plan"] = {"author": plan["user"]["login"], "created_at": plan["created_at"], "url": plan["html_url"],
+                         "body": plan.get("body") or "", "body_html": rewrite_html(plan.get("body_html"), repo),
+                         "version": sum(1 for c in comments if (c.get("body") or "").lstrip().startswith("## Task plan"))}
         if d["kind"] == "pr":
             pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
             cstate, checks = checks_summary(repo, pr["head"]["sha"], token)
@@ -621,10 +626,16 @@ def act(body):
         title = (body.get("title") or "").strip()
         kind = body.get("kind") if body.get("kind") in ("Fix", "New feature", "Change") else "Change"
         text = (body.get("text") or "").strip()
+        model = body.get("model") if body.get("model") in MODEL_LABELS else settings()["default_model"]
+        skip_plan = bool(body.get("skip_plan")) or not settings()["plan_first"]
         if repo not in REPOS or len(title) < 4:
             return 400, {"message": "Pick an app and write a title of at least 4 characters."}
-        issue_body = f"**Type:** {kind}\n\n{text}\n\n_Created from the Workshop dashboard._"
-        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues", token, {"title": title[:200], "body": issue_body})
+        labels = [MODEL_LABELS[model][0]] + (["approved"] if skip_plan else [])
+        for lb in labels:
+            ensure_label(repo, lb, token)
+        issue_body = (f"**Type:** {kind}\n**Model:** {model}\n**Planning:** {'skipped (tiny fix)' if skip_plan else 'plan first, then build'}"
+                      f"\n\n{text}\n\n_Created from the Workshop dashboard._")
+        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues", token, {"title": title[:200], "body": issue_body, "labels": labels})
         if code != 201:
             return code, {"message": "Could not create the task: " + str(res.get("message"))}
         watch_new_issue(repo, res["number"], res["title"], res["created_at"])
@@ -637,8 +648,37 @@ def act(body):
             return 400, {"message": "Comment is empty."}
         code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/comments", token, {"body": text})
         return code, {"message": "Comment posted." if code == 201 else res.get("message"), "url": res.get("html_url")}
+    if action in ("approve", "request_changes", "edit_plan"):
+        from urllib.parse import quote
+        text = (body.get("text") or "").strip()
+        if action == "request_changes":
+            if not text:
+                return 400, {"message": "Write what should change."}
+            code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/comments", token, {"body": text})
+            return code, {"message": "Sent. Claude will post a revised plan." if code == 201 else res.get("message")}
+        if action == "edit_plan":
+            if len(text) < 10:
+                return 400, {"message": "The plan is empty."}
+            code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/comments", token,
+                                {"body": "## Task plan (edited by Mani)\n\n" + text})
+            if code != 201:
+                return code, {"message": "Could not post the plan: " + str(res.get("message"))}
+        ensure_label(repo, "approved", token)
+        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/labels", token, {"labels": ["approved"]})
+        gh_send("DELETE", f"repos/{OWNER}/{repo}/issues/{n}/labels/{quote('needs-approval')}", token)
+        return code, {"message": ("Edited plan posted and approved. Claude starts building." if action == "edit_plan"
+                                  else "Approved. Claude starts building.") if code == 200 else res.get("message")}
     if action == "start_claude":
         issue = gh_get(f"repos/{OWNER}/{repo}/issues/{n}", token)
+        model = body.get("model")
+        if model in MODEL_LABELS:
+            # swap the model label: remove any other model:* label, add the picked one
+            from urllib.parse import quote
+            for l in issue.get("labels", []):
+                if l["name"].startswith("model:") and l["name"] != MODEL_LABELS[model][0]:
+                    gh_send("DELETE", f"repos/{OWNER}/{repo}/issues/{n}/labels/{quote(l['name'])}", token)
+            ensure_label(repo, MODEL_LABELS[model][0], token)
+            gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/labels", token, {"labels": [MODEL_LABELS[model][0]]})
         if any(l["name"] == "claude" for l in issue.get("labels", [])):
             # adding a label that is already there fires no event: take it off first
             gh_send("DELETE", f"repos/{OWNER}/{repo}/issues/{n}/labels/claude", token)
@@ -967,7 +1007,34 @@ def save_json(path, data):
 
 def settings():
     # auto_retry stays off until Mani switches it on: it lets the dashboard add the claude label by itself
-    return {"auto_retry": False, **load_json(SETTINGS_FILE, {})}
+    return {"auto_retry": False, "default_model": "sonnet", "plan_first": True, **load_json(SETTINGS_FILE, {})}
+
+
+MODEL_LABELS = {"opus": ("model:opus", "5319E7", "Claude Opus: best for hard features, slower"),
+                "sonnet": ("model:sonnet", "1D76DB", "Claude Sonnet: balanced default"),
+                "haiku": ("model:haiku", "0E8A16", "Claude Haiku: fastest, for small fixes")}
+FLOW_LABELS = {"approved": ("0E8A16", "Plan approved: build it"), "needs-approval": ("FBCA04", "A task plan is waiting for approval")}
+_labels_ok = set()
+
+
+def ensure_label(repo, name, token):
+    """Create a label in the repo if it is missing (once per server run)."""
+    if (repo, name) in _labels_ok:
+        return
+    from urllib.parse import quote
+    code, _ = gh_send("GET", f"repos/{OWNER}/{repo}/labels/{quote(name)}", token)
+    if code == 404:
+        color, desc = (MODEL_LABELS.get(name[6:], (None, "5319E7", ""))[1:] if name.startswith("model:") else FLOW_LABELS.get(name, ("BFD4F2", "")))
+        gh_send("POST", f"repos/{OWNER}/{repo}/labels", token, {"name": name, "color": color, "description": desc})
+    _labels_ok.add((repo, name))
+
+
+def latest_plan(comments):
+    """Newest comment that starts with '## Task plan' (the spec Mani approves)."""
+    for c in reversed(comments or []):
+        if (c.get("body") or "").lstrip().startswith("## Task plan"):
+            return c
+    return None
 
 
 def watch_new_issue(repo, number, title, created_at):
@@ -1162,6 +1229,33 @@ def first_error_line(txt):
     return None
 
 
+PLAY_APPS = {  # package and Internal testing link per app (fixed in Play Console)
+    "little-kitchen": ("com.maniatramco.littlekitchen", "https://play.google.com/apps/internaltest/4699449936734206003"),
+    "muddy-paws-spa": ("com.maniatramco.muddypaws", "https://play.google.com/apps/internaltest/4701586315103519279"),
+    "Book": ("com.maniatramco.bookreader", "https://play.google.com/apps/internaltest/4700369064707474650"),
+    "Lapi": ("com.maniatramco.lapi", "https://play.google.com/apps/internaltest/4701458884337905330"),
+}
+
+
+def with_play_links(repo, info):
+    """Every release shows the Internal tester link (works now), the Closed testing link and the Store page,
+    also for runs from before the workflows printed closed_url / store_url."""
+    if repo not in PLAY_APPS or not info or not info.get("version_code"):
+        return info
+    pkg, internal = PLAY_APPS[repo]
+    out = dict(info)
+    link = out.get("tester_link") or ""
+    if "/apps/testing/" in link and not out.get("closed_url"):
+        out["closed_url"] = link
+    if not link or "/apps/testing/" in link:
+        out["tester_link"] = internal
+    if not out.get("closed_url") and (out.get("track") or "") in ("alpha", "beta", "internal,alpha"):
+        out["closed_url"] = f"https://play.google.com/apps/testing/{pkg}"
+    out.setdefault("store_url", None)
+    out["store_url"] = out["store_url"] or f"https://play.google.com/store/apps/details?id={pkg}"
+    return out
+
+
 def release_info(repo, r, token):
     """versionCode / versionName / track / tester_url / commit printed by the release workflow (parsed once per run)."""
     import re
@@ -1194,7 +1288,7 @@ def release_info(repo, r, token):
                                                                if st.get("conclusion") == "failure"), None)}
             except Exception:  # noqa: BLE001
                 return info   # a failed download is not cached: the next refresh tries again
-    return _release_info[r["id"]]
+    return with_play_links(repo, _release_info[r["id"]])
 
 
 def dispatch_release(body, token):
@@ -1327,7 +1421,9 @@ def claude_session(repo, run_id):
         return {"error": "unknown repo"}
     r = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{int(run_id)}", token)
     jobs = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{int(run_id)}/jobs?per_page=20", token).get("jobs", [])
-    job = next((j for j in jobs if j["status"] == "in_progress"), None) or (jobs[0] if jobs else None)
+    # plan-first workflows start with a short "route" job: show the Claude job (plan/build), not the router
+    work = [j for j in jobs if j["name"] not in ("route",) and j.get("conclusion") != "skipped"] or jobs
+    job = next((j for j in work if j["status"] == "in_progress"), None) or (work[-1] if work else None)
     base = {"repo": repo, "run_id": int(run_id), "workflow": r["name"], "title": r.get("display_title"), "status": r["status"],
             "conclusion": r["conclusion"], "url": r["html_url"], "runner": job and job.get("runner_name"),
             "job_started_at": job and job.get("started_at"), "job_completed_at": job and job.get("completed_at"),
@@ -1581,7 +1677,8 @@ class Handler(BaseHTTPRequestHandler):
                         "action_msg": state["action_msg"],
                         "action_s": int(time.time() - state["action_started"]) if state["action_started"] else None,
                         "refresh_seconds": REFRESH_SECONDS, "version": SERVER_VERSION,
-                        "auto_retry": settings()["auto_retry"]}
+                        "auto_retry": settings()["auto_retry"],
+                        "settings": {k: settings()[k] for k in ("default_model", "plan_first")}}
             return self._send(200, body)
         if self.path == "/api/flows":
             try:
@@ -1642,6 +1739,18 @@ class Handler(BaseHTTPRequestHandler):
             st["ui_version"] = vid
             save_json(SETTINGS_FILE, st)
             return self._send(200, {"ok": True, "selected": vid})
+        if self.path == "/api/settings":
+            try:
+                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 2000)) or b"{}")
+            except Exception:  # noqa: BLE001
+                body = {}
+            st = load_json(SETTINGS_FILE, {})
+            if body.get("default_model") in MODEL_LABELS:
+                st["default_model"] = body["default_model"]
+            if isinstance(body.get("plan_first"), bool):
+                st["plan_first"] = body["plan_first"]
+            save_json(SETTINGS_FILE, st)
+            return self._send(200, {"ok": True, "settings": {k: settings()[k] for k in ("default_model", "plan_first")}})
         if self.path == "/api/act":
             # JSON only: a plain HTML form on another site cannot send this
             if not self.headers.get("Content-Type", "").startswith("application/json"):
