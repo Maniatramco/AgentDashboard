@@ -749,8 +749,14 @@ def act(body):
         code, res = gh_send("POST", f"repos/{full(repo)}/issues/{n}/labels", token, {"labels": ["claude"]})
         return code, {"message": "Asked Claude to start (added the claude label)." if code == 200 else res.get("message")}
     if action == "close":
-        code, res = gh_send("PATCH", f"repos/{full(repo)}/issues/{n}", token, {"state": "closed"})
-        return code, {"message": "Closed." if code == 200 else res.get("message")}
+        patch = {"state": "closed"}
+        if body.get("reason") == "not_planned":   # a rejected plan or a task Mani doesn't want
+            patch["state_reason"] = "not_planned"
+        code, res = gh_send("PATCH", f"repos/{full(repo)}/issues/{n}", token, patch)
+        if code == 200 and any(l["name"] == "needs-approval" for l in res.get("labels", [])):
+            # a closed issue isn't waiting for approval any more
+            gh_send("DELETE", f"repos/{full(repo)}/issues/{n}/labels/needs-approval", token)
+        return code, {"message": ("Closed as not planned." if patch.get("state_reason") else "Closed.") if code == 200 else res.get("message")}
     if action == "recheck":   # run the merge gate again on the PR's current commit
         import gate
         pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
