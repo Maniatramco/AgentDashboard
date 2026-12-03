@@ -707,6 +707,11 @@ def act(body):
     if action == "close":
         code, res = gh_send("PATCH", f"repos/{OWNER}/{repo}/issues/{n}", token, {"state": "closed"})
         return code, {"message": "Closed." if code == 200 else res.get("message")}
+    if action == "recheck":   # run the merge gate again on the PR's current commit
+        import gate
+        pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
+        gate.recheck(repo, pr["head"]["sha"], token)
+        return 200, {"message": "The PC will check this PR again (build, tests and Claude review)."}
     if action == "merge":
         pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
         cstate, _ = checks_summary(repo, pr["head"]["sha"], token)
@@ -1830,6 +1835,7 @@ def main():
         do_action("start")
     threading.Thread(target=refresher, daemon=True).start()
     threading.Thread(target=watchdog_loop, daemon=True).start()
+    sys.modules.setdefault("server", sys.modules[__name__])   # gate.py's "import server" must get this module, not a 2nd copy
     import gate
     gate.start()   # merge gate: checks open PRs in WSL and posts ci-ok / ai-review statuses
     server.serve_forever()
