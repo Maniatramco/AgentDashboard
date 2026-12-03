@@ -212,6 +212,10 @@ def run_ci(repo, sha, mode, base, token):
         return "error", f"Timed out during: {last_step(out)}"
     if code in (90, 91, 92):
         return "error", "Could not check out the commit in WSL"
+    if not re.search(r"^::step:: ", out, re.M) and not re.search(r"^Changed protected files", out, re.M):
+        # nothing of the PR ran yet: WSL, git or the gate itself failed on the PC. Not the PR's fault, so check again later.
+        first = next((ln.strip() for ln in out.splitlines() if ln.strip()), f"exit code {code}")
+        return "error", f"PC problem before the check started (not the PR's fault): {first[:80]}"
     if ENV_PROBLEM.search(out):
         return "error", f"PC setup problem at: {last_step(out)} (not the PR's fault)"
     return "failure", f"Failed at: {last_step(out)}"
