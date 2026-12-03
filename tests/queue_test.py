@@ -111,5 +111,43 @@ class DashboardSide(unittest.TestCase):
         self.assertEqual(S.cancel_build({"ticket": "0000000001000-x", "repo": "Book"}, "tok")[0], 502)
 
 
+class Coordinator(unittest.TestCase):
+    def setUp(self):
+        S.COORD_FILE = os.path.join(tempfile.mkdtemp(), "c.json")
+        S._coord.update(tickets={}, logged=set(), built={}, done_ids=set(), cancelled=set(), log=[], done=[], loaded=True)
+
+    def test_story(self):
+        rel = lambda i, st="in_progress", **k: {"lane": "release", "id": i, "repo": "Book" if i == 1 else "Lapi", "workflow": "Publish to Google Play",
+                                               "status": st, "created_at": "2026-12-03T16:00:0%dZ" % i, "rel_stage": 2, "step": "x", **k}
+        q1 = {"ticket": "0000000001000-1", "repo": "Book", "what": "Publish (internal)", "state": "building", "run_id": 1, "position": 1}
+        q2 = {"ticket": "0000000002000-2", "repo": "Lapi", "what": "Publish (alpha)", "state": "waiting", "run_id": 2, "position": 2}
+        c = S.coordinator([rel(1), rel(2)], [q1, q2])
+        self.assertEqual(c["requests"], [])
+        S.coordinator([rel(1), rel(2)], [q1, q2])      # nothing new: no repeated lines
+        log = [x["text"] for x in reversed(c["log"])]
+        self.assertIn("Starting Book: Publish (internal). 1 waiting.", log)
+        self.assertIn("Lapi: Publish (alpha) joined the queue at #2, behind Book.", log)
+        # Book's build ends -> uploading; Lapi starts
+        c = S.coordinator([rel(1, rel_stage=4), rel(2)], [{**q2, "state": "building", "position": 1}])
+        self.assertEqual([x["repo"] for x in c["finishing"]], ["Book"])
+        self.assertIn("Book: build finished, sending it to Google Play. Next: Lapi.", [x["text"] for x in c["log"]])
+        # Book released, Lapi cancelled from the dashboard
+        S._coord["cancelled"].add(q2["ticket"])
+        c = S.coordinator([rel(1, "completed", conclusion="success", track="internal", version_code=154),
+                           rel(2, "completed", conclusion="cancelled")], [])
+        out = {d["repo"]: d["outcome"] for d in c["done"]}
+        self.assertEqual(out, {"Book": "ok", "Lapi": "cancelled"})
+        self.assertEqual(len(c["done"]), 2)      # the cancelled run is not listed twice
+        self.assertIn("Book: Released to internal, versionCode 154.", [x["text"] for x in c["log"]])
+        texts = [x["text"] for x in S._coord["log"]]
+        self.assertEqual(len(texts), len(set(texts)))
+
+    def test_failed_release_is_red_not_done(self):
+        t = {"lane": "release", "id": 9, "repo": "Book", "workflow": "Publish to Google Play", "status": "completed", "conclusion": "cancelled",
+             "error": "Failed at: Build the signed AAB (Flutter)", "created_at": "2026-12-03T16:00:00Z"}
+        c = S.coordinator([t], [])
+        self.assertEqual(c["done"][0]["outcome"], "failed")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

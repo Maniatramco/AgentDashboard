@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("WORKSHOP_PORT") or 8765)   # tests run a throwaway copy on another port
@@ -1163,9 +1163,9 @@ def install_queue_tool():
 
 
 # Also caps Gradle for every user in WSL: ~/.gradle/gradle.properties wins over each app's own gradle.properties
-# (Flutter's template asks for 8 GB), so an Android build stays near 3 GB (Kotlin compiles inside Gradle), and nothing stays in memory after it.
+# (Flutter's template asks for 8 GB), so an Android build stays near 2-3 GB (Kotlin compiles inside Gradle), and nothing stays in memory after it.
 GRADLE_CAP = """# >>> workshop memory cap (managed by the Workshop dashboard)
-org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m
+org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m
 org.gradle.daemon=false
 org.gradle.workers.max=2
 kotlin.compiler.execution.strategy=in-process
@@ -1188,6 +1188,124 @@ done
 '''
 
 
+# ---------------------------------------------------------------- coordinator: takes in requests, queues them, releases one by one
+# Everything here comes from evidence: GitHub runs (release lane) and the PC's queue tickets. Nothing is guessed.
+_coord_lock = threading.Lock()
+_coord = {"tickets": {}, "logged": set(), "built": {}, "done_ids": set(), "cancelled": set(), "log": [], "done": [], "loaded": False}
+COORD_FILE = os.path.join(HERE, "coordinator.json")
+
+
+def _coord_load():
+    if _coord["loaded"]:
+        return
+    _coord["loaded"] = True
+    try:
+        with open(COORD_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        _coord["log"], _coord["done"] = d.get("log", [])[-60:], d.get("done", [])[-40:]
+        _coord["done_ids"] = {x.get("key") for x in _coord["done"]}
+        _coord["logged"] = set(d.get("logged", []))
+    except (OSError, ValueError):
+        pass
+
+
+def _coord_save():
+    try:
+        with open(COORD_FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"log": _coord["log"][-60:], "done": _coord["done"][-40:], "logged": sorted(_coord["logged"])[-400:]}, f)
+        os.replace(COORD_FILE + ".tmp", COORD_FILE)
+    except OSError:
+        pass
+
+
+def _say(text, at=None, key=None):
+    if key:
+        if key in _coord["logged"]:
+            return False
+        _coord["logged"].add(key)
+    _coord["log"].append({"at": at or datetime.now(timezone.utc).isoformat(), "text": text})
+    _coord["log"] = _coord["log"][-60:]
+    return True
+
+
+def _rel_what(t):
+    w = (t.get("workflow") or "").lower()
+    kind = "Promote" if "promote" in w else "Publish"
+    return f"{kind} ({t['track']})" if t.get("track") else kind
+
+
+def coordinator(tasks, queue):
+    """One view of the pipeline: requests -> queue -> building now -> done. Also a plain-words log of what happened."""
+    rel = [t for t in tasks if t.get("lane") == "release"]
+    with _coord_lock:
+        _coord_load()
+        now = datetime.now(timezone.utc)
+        cur = {q["ticket"]: q for q in queue}
+        in_q = {q["run_id"]: q for q in queue if q.get("run_id")}
+        head = queue[0] if queue else None
+        # requests that GitHub has but that have not reached the queue yet
+        for t in rel:
+            if t["status"] != "completed":
+                where = f"queued #{in_q[t['id']]['position']}" if t["id"] in in_q else "getting a worker ready"
+                _say(f"{t['repo']}: {_rel_what(t)} requested, {where}.", t.get("created_at"), key=f"req-{t['id']}")
+        # queue changes
+        for name, q in cur.items():
+            if name not in _coord["tickets"] and not (q.get("run_id") and f"req-{q['run_id']}" in _coord["logged"] and q["state"] == "building"):
+                _say(f"{q['repo']}: {q['what']} joined the queue at #{q['position']}"
+                     + (f", behind {head['repo']}." if head and head is not q else "."), key=f"join-{name}")
+            if q["state"] == "building":
+                waiting = len(queue) - 1
+                _say(f"Starting {q['repo']}: {q['what']}." + (f" {waiting} waiting." if waiting else ""), key=f"start-{name}")
+        for name, q in list(_coord["tickets"].items()):
+            if name in cur:
+                continue
+            nxt = f" Next: {head['repo']}." if head else ""
+            if name in _coord["cancelled"]:
+                _say(f"Cancelled {q['repo']}: {q['what']}.{nxt}", key=f"end-{name}")
+                _coord["done"].append({"key": f"t-{name}", "repo": q["repo"], "what": q["what"], "at": now.isoformat(),
+                                       "outcome": "cancelled", "detail": "Cancelled from the dashboard", "url": q.get("run_url")})
+                _coord["done_ids"].add(f"t-{name}")
+                if q.get("run_id"):
+                    _coord["done_ids"].add(f"r-{q['run_id']}")
+            elif q.get("run_id"):
+                _coord["built"][q["run_id"]] = now.isoformat()
+                _say(f"{q['repo']}: build finished, sending it to Google Play.{nxt}", key=f"end-{name}")
+            else:
+                _say(f"{q['repo']}: {q['what']} finished.{nxt}", key=f"end-{name}")
+                _coord["done"].append({"key": f"t-{name}", "repo": q["repo"], "what": q["what"], "at": now.isoformat(),
+                                       "outcome": "finished", "detail": "Merge check done (result on the PR)", "url": None})
+                _coord["done_ids"].add(f"t-{name}")
+        _coord["tickets"] = cur
+        _coord["cancelled"] &= set(cur)
+        # finished releases (from GitHub, so success / failure is real)
+        for t in rel:
+            k = f"r-{t['id']}"
+            if t["status"] != "completed" or k in _coord["done_ids"]:
+                continue
+            ok = t.get("conclusion") == "success"
+            outcome = "ok" if ok else ("cancelled" if t.get("conclusion") == "cancelled" and not t.get("error") else "failed")
+            detail = (f"Released to {t['track']}" + (f", versionCode {t['version_code']}" if t.get("version_code") else "")) if ok                 else (t.get("error") or f"Stopped at: {t.get('step')}")
+            _coord["done"].append({"key": k, "repo": t["repo"], "what": _rel_what(t), "at": now.isoformat(),
+                                   "outcome": outcome, "detail": detail, "url": t.get("url")})
+            _coord["done_ids"].add(k)
+            _say(f"{t['repo']}: " + (detail + "." if ok else f"{_rel_what(t)} {'cancelled' if outcome == 'cancelled' else 'failed'}: {detail}."),
+                 key=f"fin-{t['id']}")
+        _coord["done"] = _coord["done"][-40:]
+        requests, finishing = [], []
+        for t in rel:
+            if t["status"] == "completed" or t["id"] in in_q:
+                continue
+            item = {"repo": t["repo"], "what": _rel_what(t), "requested_at": t.get("created_at"), "run_id": t["id"],
+                    "url": t.get("url"), "step": t.get("step"), "rel_stage": t.get("rel_stage")}
+            (finishing if t["id"] in _coord["built"] or (t.get("rel_stage") or 0) >= 4 else requests).append(item)
+        cutoff = (now - timedelta(hours=18)).isoformat()
+        done = [d for d in reversed(_coord["done"]) if d["at"] >= cutoff][:12]
+        out = {"requests": sorted(requests, key=lambda x: x["requested_at"] or ""), "finishing": finishing, "done": done,
+               "log": list(reversed(_coord["log"][-14:]))}
+        _coord_save()
+        return out
+
+
 def cancel_build(body, token):
     """Cancel one build in the queue: the GitHub run (when it is one) and the ticket on the PC."""
     ticket = str(body.get("ticket") or "")
@@ -1204,6 +1322,9 @@ def cancel_build(body, token):
         else:
             msg.append("GitHub refused: " + str(res.get("message")))
     ok = cancel_ticket(ticket)
+    if ok or msg:
+        with _coord_lock:
+            _coord["cancelled"].add(ticket)
     if ok:
         msg.append("Taken out of the build queue.")
     if not msg:
@@ -1521,11 +1642,12 @@ def flows():
             tasks.append(wt)
     tasks.sort(key=lambda t: t["created_at"])
     tasks = group_by_issue(tasks)
+    bq = build_queue(probe)
     runners = [{"name": x["name"], "repo": x["repo"], "status": x["status"],
                 "busy": x["name"] in probe["busy"], "claude": x["name"] in claude_on,
                 "browser": x["name"] in probe["browser"]} for x in snap["runners"]]
     return {"tasks": tasks, "stages": STAGES, "claude_track": CLAUDE_TRACK, "stale_s": STALE_S, "rel_stages": REL_STAGES, "runners": runners, "wsl_up": wsl_up,
-            "build_queue": build_queue(probe),
+            "build_queue": bq, "coordinator": coordinator(tasks, bq),
             "checked_at": datetime.now(timezone.utc).isoformat()}
 
 

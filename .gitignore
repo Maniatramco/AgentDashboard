@@ -7,3 +7,4 @@ android/app/build/
 *.jks
 *.keystore
 tests/fixtures/
+app/coordinator.json

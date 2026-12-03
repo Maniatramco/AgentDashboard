@@ -195,7 +195,8 @@ def _snapshot():
 S.build_snapshot = _snapshot
 _orig_settings = S.settings
 S.settings = lambda: {**_orig_settings(), "auto_retry": False}   # the PC's watchdog does retries, not both
-S.SETTINGS_FILE = os.path.join(DATA, "settings.json")   # default model, plan first, UI version: kept across deploys
+S.SETTINGS_FILE = os.path.join(DATA, "settings.json")
+S.COORD_FILE = os.path.join(DATA, "coordinator.json")   # the coordinator's log and finished list   # default model, plan first, UI version: kept across deploys
 
 
 # ---------------------------------------------------------------- sign-in (GitHub OAuth, Maniatramco only)
