@@ -74,6 +74,20 @@ class QueueScript(unittest.TestCase):
         self.assertNotIn("END", open(la).read())
         self.assertEqual(self.listq(), [])
 
+    def test_runs_under_bash_e_when_the_queue_dir_is_not_ours(self):
+        # Actions runs steps with bash -e, and the dashboard creates the folder as root, so the runner's chmod fails.
+        # That must not end the release (Book run 47154910597 stopped with exit 1 and no message).
+        shim = os.path.join(self.dir, "bin")
+        os.makedirs(shim)
+        with open(os.path.join(shim, "chmod"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(shim, "chmod"), 0o755)
+        env = dict(os.environ, PATH=shim + ":" + os.environ["PATH"])
+        r = subprocess.run(["bash", "-e", "-c", f". {self.tool}; bq_enter Book 'Publish (internal)'; echo BUILDING"],
+                           capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("BUILDING", r.stdout)
+
     def test_dead_holder_is_dropped(self):
         os.makedirs(self.q)
         with open(os.path.join(self.q, "0000000000500-dead.json"), "w") as f:
