@@ -39,11 +39,12 @@ const PLAN_HTML = `<h2>Task plan (waiting for approval)</h2><p><strong>Goal</str
     savedSettings = null;
     const ctx = await browser.newContext({ viewport: { width, height }, colorScheme: 'light', deviceScaleFactor: 2 });
     await ctx.route(/\/api\/(act|settings|start|stop|ui-version|refresh|ensure)/, r => {
+      if (r.request().method() === 'GET') return r.continue();
       const body = r.request().postData() || '';
       posted.push({ url: r.request().url().split('/api/')[1], body: body ? JSON.parse(body) : null });
       if (/\/api\/settings/.test(r.request().url())) {
-        const b = JSON.parse(body || '{}'); savedSettings = { default_model: b.default_model, plan_first: b.plan_first };
-        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, settings: { default_model: b.default_model, plan_first: b.plan_first } }) });
+        const b = JSON.parse(body || '{}'); const eff = {}; for (const r of ['little-kitchen', 'muddy-paws-spa', 'Book', 'Lapi']) { const v = ((b.plan_mode || {}).apps || {})[r]; eff[r] = v === 'on' || v === 'off' ? v : ((b.plan_mode || {}).global || 'on'); } savedSettings = { default_model: b.default_model, plan_mode: b.plan_mode, plan_mode_effective: eff };
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, settings: savedSettings, variables: {} }) });
       }
       r.fulfill({ status: 200, contentType: 'application/json', body: '{"message":"(test) intercepted, nothing sent"}' });
     });
@@ -93,16 +94,16 @@ const PLAN_HTML = `<h2>Task plan (waiting for approval)</h2><p><strong>Goal</str
     const { ctx, page, errors } = await setup(w, h, '/v/current/');
     // Settings
     const set0 = await page.evaluate(() => ({ ...SET }));
-    ok(`[${tag}] settings come from the server`, set0.default_model && typeof set0.plan_first === 'boolean', JSON.stringify(set0));
-    ok(`[${tag}] plan first is ON by default`, set0.plan_first === true, '');
+    ok(`[${tag}] settings come from the server`, set0.default_model && set0.plan_mode && set0.plan_mode.global, JSON.stringify(set0));
+    ok(`[${tag}] plan mode is ON by default for every app`, set0.plan_mode.global === 'on' && Object.values(set0.plan_mode_effective).every(v => v === 'on'), JSON.stringify(set0.plan_mode_effective));
     await page.click('#setBtn'); await page.waitForTimeout(300);
     const setInfo = await page.evaluate(() => ({ open: document.getElementById('setDlg').open, cards: [...document.querySelectorAll('#setModel [data-m]')].map(b => b.dataset.m + (b.classList.contains('on') ? '*' : '')),
-      desc: document.getElementById('setModel').innerText, plan: document.getElementById('setPlan').checked }));
+      desc: document.getElementById('setModel').innerText }));
     ok(`[${tag}] Settings opens with 3 models + descriptions`, setInfo.open && setInfo.cards.length === 3 && /hard features/.test(setInfo.desc) && /Balanced/.test(setInfo.desc) && /small fixes/.test(setInfo.desc), setInfo.cards.join(','));
     await shot(page, `after-${tag}-settings`);
     await page.click('#setModel [data-m="opus"]'); await page.click('#setYes'); await page.waitForTimeout(500);
     const sp = posted.find(p => p.url === 'settings');
-    ok(`[${tag}] Save settings posts default_model=opus (intercepted)`, sp && sp.body.default_model === 'opus' && sp.body.plan_first === true, JSON.stringify(sp && sp.body));
+    ok(`[${tag}] Save settings posts default_model=opus (intercepted)`, sp && sp.body.default_model === 'opus' && sp.body.plan_mode && sp.body.plan_mode.global === 'on', JSON.stringify(sp && sp.body));
     // New task picks the default from Settings
     await page.evaluate(() => openNewTask('muddy-paws-spa')); await page.waitForTimeout(300);
     const nt = await page.evaluate(() => ({ sel: document.querySelector('#ntModel .appbtn.on')?.dataset.m, n: document.querySelectorAll('#ntModel [data-m]').length, skip: document.getElementById('ntSkip').checked, prev: document.getElementById('ntPreview').innerText }));
@@ -112,7 +113,7 @@ const PLAN_HTML = `<h2>Task plan (waiting for approval)</h2><p><strong>Goal</str
     await page.fill('#ntTitle', 'Make the Start the bath button pulse gently'); await page.fill('#ntText', 'On the Bath screen. Slow, gentle pulse. Stop it once the bath starts.');
     await page.click('#ntModel [data-m="sonnet"]'); await page.waitForTimeout(200);
     const prev = await page.evaluate(() => document.getElementById('ntPreview').innerText);
-    ok(`[${tag}] preview shows the model and planning`, /Model: Sonnet/.test(prev) && /plan first, then build/.test(prev) && /model:sonnet/.test(prev), prev.replace(/\s+/g, ' ').slice(0, 160));
+    ok(`[${tag}] preview shows the model and planning`, /Model: Sonnet/.test(prev) && /plan first, wait for your approval, then build/.test(prev) && /model:sonnet/.test(prev), prev.replace(/\s+/g, ' ').slice(0, 160));
     await page.evaluate(() => document.getElementById('ntModel').scrollIntoView({ block: 'start' })); await page.waitForTimeout(200);
     await shot(page, `after-${tag}-newtask`);
     await page.click('#ntSubmit'); await page.waitForTimeout(400);
