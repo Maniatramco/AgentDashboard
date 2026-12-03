@@ -117,5 +117,47 @@ class Agent(unittest.TestCase):
         self.assertEqual(stopped, [])
 
 
+class RemoteControl(unittest.TestCase):
+    def setUp(self):
+        self.spawned = []
+        U.claude_exe = lambda: "claude.exe"
+        U.time.sleep = lambda s: None
+        U.rc.update(fails=0, next=0)
+        U.RC_LOG = os.path.join(tempfile.mkdtemp(), "rc")
+
+    def fake(self, alive):
+        class P:
+            returncode = None if alive else 1
+            def poll(self):
+                return self.returncode
+        def spawn(args, cwd, out=None):
+            self.spawned.append((args, cwd))
+            return P()
+        U.spawn = spawn
+
+    def test_starts_one_when_none_runs(self):
+        self.fake(True)
+        U.rc_running = lambda: False
+        self.assertIn("started", U.ensure_remote_control())
+        self.assertEqual(self.spawned, [(["claude.exe", "remote-control", "--name", "workshop-pc"], U.ROOT)])
+        U.rc_running = lambda: True
+        self.assertIsNone(U.ensure_remote_control())
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_backs_off_after_three_quick_failures(self):
+        self.fake(False)
+        U.rc_running = lambda: False
+        for _ in range(3):
+            self.assertIn("stopped at once", U.ensure_remote_control())
+        self.assertIsNone(U.ensure_remote_control())      # waits an hour now
+        self.assertEqual(len(self.spawned), 3)
+
+    def test_no_claude_cli_does_nothing(self):
+        self.fake(True)
+        U.claude_exe = lambda: None
+        self.assertIsNone(U.ensure_remote_control())
+        self.assertEqual(self.spawned, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

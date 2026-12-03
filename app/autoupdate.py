@@ -2,6 +2,8 @@
 
 Runs inside the PC dashboard (server.py, Windows only), every few minutes:
   1. Workshop Agent (127.0.0.1:8770): starts it hidden when it isn't answering.
+     Claude Remote Control ("claude remote-control", session workshop-pc): keeps one running, so Claude can work on
+     the PC without the Claude desktop app.
   2. Workshop Agent code: when Maniatramco/workshop-agent main moved, pulls, builds into a side folder
      (the running exe stays untouched), then swaps the exe and restarts the agent. A failed build changes nothing.
   3. This dashboard: when Maniatramco/AgentDashboard main moved, downloads it, checks that it imports,
@@ -168,6 +170,50 @@ def update_agent(token):
     return f"agent: updated to {want[:7]}"
 
 
+# ---------------------------------------------------------------- Claude on the PC, without the desktop app
+# "claude remote-control" (server mode) puts a "workshop-pc" session in Mani's Claude app, so Claude can work on the PC
+# when the desktop app is closed. Started hidden in ROOT; restarted when it stops (it exits after ~10 min offline).
+RC_NAME = "workshop-pc"
+RC_LOG = os.path.join(HERE, "remote-control")
+rc = {"fails": 0, "next": 0}
+
+
+def claude_exe():
+    c = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe")
+    return c if os.path.exists(c) else None
+
+
+def rc_running():
+    code, out = S.run(["powershell", "-NoProfile", "-Command",
+                       "@(Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | Where-Object { $_.CommandLine -match "
+                       "'remote-control' }).Count"], timeout=60)
+    try:
+        return code == 0 and int(str(out).strip().splitlines()[-1]) > 0
+    except (ValueError, IndexError):
+        return True                     # can't tell: don't start a second one
+
+
+def ensure_remote_control():
+    """Keep one hidden Remote Control server running. After 3 quick failures, try again once an hour."""
+    exe = claude_exe()
+    if not exe or time.time() < rc["next"] or rc_running():
+        return None
+    p = spawn([exe, "remote-control", "--name", RC_NAME], ROOT, out=RC_LOG)
+    time.sleep(20)
+    if p.poll() is None:
+        rc.update(fails=0, next=0)
+        return "remote control: started (session " + RC_NAME + ")"
+    rc["fails"] += 1
+    if rc["fails"] >= 3:
+        rc.update(fails=0, next=time.time() + 3600)
+    try:
+        with open(RC_LOG + ".err.log", "rb") as f:
+            err = f.read()[-300:].decode("utf-8", "replace").strip()
+    except OSError:
+        err = ""
+    return f"remote control: stopped at once (exit {p.returncode}) {err}"
+
+
 # ---------------------------------------------------------------- this dashboard
 def fetch_dashboard(sha, token):
     """Download AgentDashboard at sha into a temp folder. Returns the repo root inside it."""
@@ -214,7 +260,7 @@ def update_dashboard(token):
         shutil.rmtree(os.path.dirname(top), ignore_errors=True)
         return f"dashboard: {want[:7]} does not start ({err}); kept {have[:7]}"
     backup = os.path.join(ROOT, f"dashboard-backup-{datetime.now():%Y%m%d-%H%M%S}")
-    shutil.copytree(HERE, backup, ignore=shutil.ignore_patterns("gate-logs", "__pycache__", "*.log"))
+    shutil.copytree(HERE, backup, ignore=shutil.ignore_patterns("gate-logs", "agent-logs", "__pycache__", "*.log"))
     shutil.copytree(new_app, HERE, dirs_exist_ok=True)
     pc_agent = os.path.join(top, "pc", "pc_agent.py")
     if os.path.exists(pc_agent):
@@ -243,6 +289,12 @@ def tick():
     token = S.token_cached()
     if not agent_up() and os.path.exists(AGENT_EXE):
         log("agent: not answering, starting it" + ("" if start_agent() else " (did not come up)"))
+    try:
+        msg = ensure_remote_control()
+        if msg:
+            log(msg)
+    except Exception as e:  # noqa: BLE001
+        log(f"remote control: {e}")
     if not token:
         return
     if not idle():

@@ -140,6 +140,13 @@ def handle(c):
             name = str(c.get("runner", ""))
             call("POST", "/pc/log", {"runner": name, "lines": c.get("lines", 400), "result": runner_log(name, c.get("lines", 400))},
                  timeout=120)
+        elif c.get("type") == "diag":           # read-only: status, a log, or a GET on the local dashboard API
+            import diag
+            try:
+                res = diag.answer(c)
+            except Exception as e:  # noqa: BLE001
+                res = {"error": f"{e.__class__.__name__}: {e}"}
+            call("POST", "/pc/agent", {"id": c.get("id", ""), "result": res, "done": True}, timeout=60)
         elif c.get("type") == "queue_cancel":
             ok = S.cancel_ticket(str(c.get("ticket") or ""))
             log(f"build queue: cancel {c.get('ticket')} -> {'ok' if ok else 'not found'}")
