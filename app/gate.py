@@ -34,6 +34,7 @@ LOG_DIR = os.path.join(S.HERE, "gate-logs")
 ENABLED = os.environ.get("WORKSHOP_GATE", "1") != "0"
 
 state = {"current": None, "last_error": None}   # shown by /api/gate
+RECHECK_NOTE = "Re-check requested from the dashboard"
 _wake = threading.Event()
 
 # Files a PR may never change without Mani doing it himself (signing material and the gate's own config).
@@ -70,8 +71,20 @@ CI_SCRIPT = r'''
 set -uo pipefail
 FULL="$1"; SHA="$2"; MODE="$3"; BASE="$4"; REPO="${FULL//\//__}"
 ROOT="$HOME/workshop-gate"; SRC="$ROOT/src/$REPO"; WT="$ROOT/wt/$REPO"
-AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GATE_TOKEN" | base64 -w0)"
-G() { git -c credential.helper= -c "http.extraHeader=$AUTH" "$@"; }
+# The gate runs in a plain (non-login) WSL shell: find the JDK and Android SDK the runners use
+if [ -z "${JAVA_HOME:-}" ]; then
+  for d in "$HOME"/actions-runners/*/_work/_tool/Java_Temurin-Hotspot_jdk/21*/x64 /usr/lib/jvm/java-21-openjdk-amd64 /usr/lib/jvm/java-17-openjdk-amd64; do
+    [ -x "$d/bin/java" ] && { export JAVA_HOME="$d"; break; }
+  done
+fi
+[ -n "${JAVA_HOME:-}" ] && export PATH="$JAVA_HOME/bin:$PATH"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/.android/sdk}" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android/sdk}}"
+# token goes to git through the environment, never on a command line (visible in ps)
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= \
+       GIT_CONFIG_KEY_1=http.https://github.com/.extraHeader \
+       GIT_CONFIG_VALUE_1="Authorization: Basic $(printf 'x-access-token:%s' "$GATE_TOKEN" | base64 -w0)"
+unset GATE_TOKEN
+G() { git "$@"; }
 step() { echo; echo "::step:: $*"; }
 mkdir -p "$ROOT/src" "$ROOT/wt"
 if [ ! -d "$SRC/.git" ]; then G clone -q --no-checkout "https://github.com/$FULL.git" "$SRC" || exit 90; fi
@@ -164,8 +177,16 @@ def post_status(repo, sha, ctx, st, desc, token):
 def statuses(repo, sha, token):
     """Latest state per gate context on a commit: {context: (state, description)}."""
     data = S.gh_get(f"repos/{full(repo)}/commits/{sha}/status?per_page=100", token)
-    return {s["context"]: (s["state"], s.get("description") or "")
-            for s in data.get("statuses", []) if s["context"] in CONTEXTS}
+    out = {}
+    for s in data.get("statuses", []):   # newest first: keep the latest per context
+        if s["context"] in CONTEXTS:
+            out.setdefault(s["context"], (s["state"], s.get("description") or ""))
+    return out
+
+
+# Errors that come from the PC's setup, not the PR: reported as "error" and checked again later
+ENV_PROBLEM = re.compile(r"JAVA_HOME is not set|SDK location not found|command not found: (flutter|npm|node)|"
+                         r"(flutter|npm|node|npx): (command )?not found|No space left on device")
 
 
 def last_step(out):
@@ -186,6 +207,8 @@ def run_ci(repo, sha, mode, base, token):
         return "error", f"Timed out during: {last_step(out)}"
     if code in (90, 91, 92):
         return "error", "Could not check out the commit in WSL"
+    if ENV_PROBLEM.search(out):
+        return "error", f"PC setup problem at: {last_step(out)} (not the PR's fault)"
     return "failure", f"Failed at: {last_step(out)}"
 
 
@@ -253,15 +276,29 @@ def check_commit(repo, sha, mode, base, token):
 
 
 def needs_check(repo, sha, mode, token, started_here):
+    """True when a commit has no gate result yet, was left pending by a restart, or ended in an "error"
+    (a PC problem, e.g. no JDK or Claude timed out). Errors are retried once per dashboard start."""
     have = statuses(repo, sha, token)
+    if any(st == "pending" and d.startswith(RECHECK_NOTE) for st, d in have.values()):
+        return True   # Re-check pressed (in the PC or the cloud dashboard)
+    if sha in started_here:
+        return False
     ctxs = CONTEXTS if mode == "pr" else (CI,)
+    ci = have.get(CI, (None, ""))[0]
     for c in ctxs:
         st = have.get(c, (None, ""))[0]
-        if st is None:
+        if st in (None, "pending"):
             return True
-        if st == "pending" and sha not in started_here:   # left pending by a restart: check again
+        if st == "error" and not (c == AI and ci == "failure"):   # an AI "skipped" after a real build failure stays
             return True
     return False
+
+
+def recheck(repo, sha, token):
+    """Ask for a fresh check of one commit (Re-check in the dashboard): mark it pending; the loop picks it up."""
+    for c in CONTEXTS:
+        post_status(repo, sha, c, "pending", RECHECK_NOTE, token)
+    _wake.set()
 
 
 def scan(token, started_here):

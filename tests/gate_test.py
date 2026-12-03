@@ -157,6 +157,29 @@ class GateTests(unittest.TestCase):
         self.assertTrue(gate.needs_check("little-kitchen", "p1", "pr", "t", set()))      # stale after restart
         self.assertFalse(gate.needs_check("little-kitchen", "p1", "pr", "t", {"p1"}))    # running now
 
+    def test_env_problem_is_error_and_retried(self):
+        st, _ = self.run_gate(36, "::step:: gradle assembleDebug\nERROR: JAVA_HOME is not set", "")
+        self.assertEqual(st["ci-ok"]["state"], "error")
+        self.assertIn("not the PR's fault", st["ci-ok"]["description"])
+        self.assertTrue(gate.needs_check("little-kitchen", "abc123", "pr", "t", set()))     # next start retries
+        self.assertFalse(gate.needs_check("little-kitchen", "abc123", "pr", "t", {"abc123"}))
+
+    def test_real_failure_not_retried(self):
+        self.run_gate(34, "::step:: npm run build\nerror TS2304", "")
+        self.assertFalse(gate.needs_check("little-kitchen", "abc123", "pr", "t", set()))
+
+    def test_recheck_action(self):
+        self.run_gate(34, "::step:: npm run build\nerror TS2304", "")
+        self.gh.pulls[7] = pr()
+        code, res = S.act({"repo": "little-kitchen", "number": 7, "action": "recheck"})
+        self.assertEqual(code, 200)
+        self.assertEqual(S.checks_summary("little-kitchen", "abc123", "t")[0], "running")
+        self.assertTrue(gate.needs_check("little-kitchen", "abc123", "pr", "t", {"abc123"}))  # even if checked before
+
+    def test_token_not_on_command_line(self):
+        self.assertNotIn("-c \"http.extraHeader", gate.CI_SCRIPT)
+        self.assertIn("GIT_CONFIG_VALUE_1", gate.CI_SCRIPT)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
