@@ -11,7 +11,7 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "com.maniatramco.workshop"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 36
         versionCode = vCode
         versionName = vName
