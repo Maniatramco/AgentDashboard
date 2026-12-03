@@ -384,10 +384,28 @@ def token_cached():
     return _tok["v"]
 
 
+GATE_CONTEXTS = ("ci-ok", "ai-review")   # see gate.py
+
+
 def checks_summary(repo, sha, token):
     runs = gh_get(f"repos/{OWNER}/{repo}/commits/{sha}/check-runs?per_page=50", token).get("check_runs", [])
     items = [{"name": c["name"], "status": c["status"], "conclusion": c["conclusion"], "url": c["html_url"]}
              for c in runs]
+    # merge gate results (commit statuses posted by gate.py on Mani's PC); both must be green to merge
+    st = gh_get(f"repos/{OWNER}/{repo}/commits/{sha}/status?per_page=100", token).get("statuses", [])
+    seen = {}
+    for x in st:  # newest first: keep the latest per context
+        seen.setdefault(x["context"], x)
+    for ctx in GATE_CONTEXTS:
+        x = seen.get(ctx)
+        if not x:
+            items.append({"name": ctx, "status": "queued", "conclusion": None, "url": None,
+                          "description": "Not checked yet (the PC checks open PRs every minute)"})
+        else:
+            done = x["state"] != "pending"
+            items.append({"name": ctx, "status": "completed" if done else "in_progress",
+                          "conclusion": {"success": "success", "failure": "failure", "error": "failure"}.get(x["state"]),
+                          "url": x.get("target_url"), "description": x.get("description")})
     if not items:
         state_ = "none"
     elif any(c["conclusion"] in ("failure", "timed_out", "cancelled", "action_required") for c in items):
@@ -415,9 +433,11 @@ def merge_block_reason(pr, cstate):
     if pr.get("draft"):
         return "This PR is a draft."
     if cstate == "failing":
-        return "Checks are failing."
+        return "Checks are failing (merge gate: build, tests or Claude review)."
     if cstate == "running":
-        return "Checks are still running."
+        return "Checks are still running (or the PC has not checked this commit yet)."
+    if cstate != "passing":
+        return "No passing merge-gate checks on this commit."
     if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
         return "It has merge conflicts with the base branch."
     if pr.get("mergeable") is None:
@@ -693,8 +713,20 @@ def act(body):
         reason = merge_block_reason(pr, cstate)
         if reason:
             return 409, {"message": "Not merged: " + reason}
+        # main moved on since the checks ran: bring the PR up to date so the gate checks the combined code
+        base_now = gh_get(f"repos/{OWNER}/{repo}/compare/{pr['base']['ref']}...{pr['head']['sha']}", token)
+        if base_now.get("behind_by", 0) > 0:
+            uc, ures = gh_send("PUT", f"repos/{OWNER}/{repo}/pulls/{n}/update-branch", token,
+                               {"expected_head_sha": pr["head"]["sha"]})
+            if uc != 202:
+                return 409, {"message": "Not merged: main has new commits and the PR could not be updated: "
+                             + str(ures.get("message"))}
+            return 409, {"message": "Not merged yet: main had new commits, so the PR was updated with them. "
+                         "The PC checks the updated PR again; merge when both checks are green."}
         code, res = gh_send("PUT", f"repos/{OWNER}/{repo}/pulls/{n}/merge", token,
                             {"merge_method": "squash", "sha": pr["head"]["sha"]})
+        if code == 409:
+            return 409, {"message": "Not merged: the PR changed while merging. Wait for the checks on the new commit."}
         if code != 200:
             return code, {"message": "Merge failed: " + str(res.get("message"))}
         msg = "Merged (squash)."
@@ -1798,6 +1830,8 @@ def main():
         do_action("start")
     threading.Thread(target=refresher, daemon=True).start()
     threading.Thread(target=watchdog_loop, daemon=True).start()
+    import gate
+    gate.start()   # merge gate: checks open PRs in WSL and posts ci-ok / ai-review statuses
     server.serve_forever()
 
 
