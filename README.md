@@ -59,6 +59,18 @@ Results are posted to GitHub as commit statuses, so they show on the PR on GitHu
 
 Setup on the PC: Claude Code in WSL (`npm i -g @anthropic-ai/claude-code`, or it falls back to npx), and the Max token from `claude setup-token` in `~/.workshop/claude-token` in WSL (or `CLAUDE_CODE_OAUTH_TOKEN` in Windows). Turn the gate off with `WORKSHOP_GATE=0`.
 
+## Claude tasks on the PC (no GitHub Actions)
+
+`app/agent.py` (started by `server.py`) replaces the workflows `claude-issue-autofix.yml` and `claude-mention.yml`. Every 30 seconds it reads new issues, label changes and comments from GitHub and uses the same rules as the old `claude_route.py`:
+
+- **New issue, or the `claude` label** (from the owner or a collaborator): Claude plans first, read-only, and posts `## Task plan`. The issue gets `needs-approval`. With plan mode off, it builds right after the plan.
+- **`approved` label, `/approve` or Approve & build**: Claude builds on `claude/issue-N`, takes Before/After screenshots and opens a PR. Any other comment on a waiting plan makes Claude revise it.
+- **`@claude` in a comment** on an issue or PR, or in a PR line comment: Claude does what it asks. On a PR it pushes to the PR's branch.
+
+Jobs run one at a time in WSL (`~/workshop-agent`) with `claude -p` and your Max token (the same `~/.workshop/claude-token` the merge gate uses). They share one lock with the merge gate, so the PC never runs two heavy jobs at once. Commits are by `Claude <noreply@anthropic.com>`; comments and PRs appear under the dashboard's GitHub account. Every comment Claude posts ends with a hidden `<!-- workshop-agent -->` marker so it never triggers itself. The Live view shows each job's real stage from its log in `app/agent-logs/`. State is in `app/agent-state.json`, and `GET /api/agent` shows it. Turn it off with `WORKSHOP_AGENT=0`.
+
+**Switch-over per repo:** a repo is handled here only once its default branch no longer has the matching workflow file. Until then, GitHub Actions handles it, so the two never answer the same event. Line-level PR reviews (the "Submit review" body) aren't read yet; write `@claude` in a comment instead.
+
 ## Sign-in and security
 
 - Sign-in is a GitHub OAuth app called **Workshop dashboard** (GitHub → Settings → Developer settings → OAuth Apps). Callback: `https://130-210-33-235.sslip.io/oauth/callback`. Anyone other than `Maniatramco` gets "This workshop is private."
