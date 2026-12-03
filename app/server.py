@@ -1344,6 +1344,12 @@ def flows():
                 tasks[-1].update(track=CLAUDE_TRACK, tstage=cs["tstage"], label=cs["label"], sub=cs["sub"], phase=cs["phase"],
                                  ev_at=cs["ev_at"], ev_src=cs["ev_src"], claude_step=cs["claude_step"],
                                  detail=cs["sub"] or det)
+    # Claude tasks the PC runs itself (agent.py, no GitHub Actions)
+    if "agent" in sys.modules:
+        try:
+            tasks.extend(sys.modules["agent"].live_tasks())
+        except Exception:  # noqa: BLE001
+            pass
     # a queued run for the same issue + workflow as a running one is waiting its turn (workflow concurrency)
     for t in tasks:
         if t["status"] != "in_progress" and not t["runner"]:
@@ -1355,10 +1361,10 @@ def flows():
 
     # runner and GitHub disagree? trust the runner and say GitHub is behind
     for t in tasks:
-        if t.get("lane") != "release" and t["runner"] and t["status"] == "in_progress" and wsl_up and t["runner"] not in probe["busy"]:
+        if t.get("lane") != "release" and not t.get("agent") and t["runner"] and t["status"] == "in_progress" and wsl_up and t["runner"] not in probe["busy"]:
             t.update(stage=4, label="Finishing", sub="The PC finished this job", detail="the PC finished this job; GitHub hasn't caught up yet",
                      gh_delayed=True, claude_step=False, ev_src="PC: no job process on " + t["runner"], ev_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    known = {t["runner"] for t in tasks if t["runner"]}
+    known = {t["runner"] for t in tasks if t["runner"] and not t.get("agent")}
     for name in sorted(probe["busy"] - known):
         repo = next((x["repo"] for x in snap["runners"] if x["name"] == name), "?")
         # GitHub still says "queued" but the PC already started it: it's that job, on this worker
@@ -1384,7 +1390,7 @@ def flows():
     # the worker really runs a job (PC) AND (a Claude process is there OR GitHub says the Claude step is running)
     claude_on = set()
     for t in tasks:
-        if t.get("lane") == "release":
+        if t.get("lane") == "release" or t.get("agent"):
             continue
         r_ = t.get("runner")
         t["claude_now"] = bool(r_ and r_ in probe["busy"] and (r_ in probe["claude"] or t.get("claude_step")))
@@ -1547,7 +1553,8 @@ def watchdog_scan():
             prs = gh_get(f"repos/{full(repo)}/pulls?state=all&head={OWNER}:claude/issue-{n}", token)
             comments = gh_get(f"repos/{full(repo)}/issues/{n}/comments?per_page=30", token)
             bot = any(c["user"]["login"] == "claude[bot]" for c in comments)
-            if started or prs or bot:
+            pc = "agent" in sys.modules and sys.modules["agent"].knows(repo, n)
+            if started or prs or bot or pc:
                 e["state"] = "started"; continue
             age_s = (now - parse_time(e["created_at"])).total_seconds()
             if age_s < 180:
@@ -2167,6 +2174,9 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:  # noqa: BLE001
                     live[r] = "?"
             return self._send(200, {**public_settings(), "github": live})
+        if self.path == "/api/agent":
+            import agent
+            return self._send(200, agent.status())
         if self.path == "/api/flows":
             try:
                 return self._send(200, flows())
@@ -2316,6 +2326,8 @@ def main():
     sys.modules.setdefault("server", sys.modules[__name__])   # gate.py's "import server" must get this module, not a 2nd copy
     import gate
     gate.start()   # merge gate: checks open PRs in WSL and posts ci-ok / ai-review statuses
+    import agent
+    agent.start()  # Claude tasks (issue plan/build, @claude) for repos whose Claude workflows were removed
     server.serve_forever()
 
 

@@ -34,6 +34,7 @@ LOG_DIR = os.path.join(S.HERE, "gate-logs")
 ENABLED = os.environ.get("WORKSHOP_GATE", "1") != "0"
 
 state = {"current": None, "last_error": None}   # shown by /api/gate
+HEAVY = threading.Lock()   # one heavy job on the PC at a time: a gate check or a Claude task (agent.py)
 RECHECK_NOTE = "Re-check requested from the dashboard"
 _wake = threading.Event()
 
@@ -259,6 +260,11 @@ def run_ai(repo, sha, token):
 def check_commit(repo, sha, mode, base, token):
     """Run the gate on one commit and post its statuses. mode 'pr' runs ci-ok + ai-review, 'main' only ci-ok."""
     ctxs = CONTEXTS if mode == "pr" else (CI,)
+    with HEAVY:
+        _check_commit(repo, sha, mode, base, token, ctxs)
+
+
+def _check_commit(repo, sha, mode, base, token, ctxs):
     state["current"] = {"repo": repo, "sha": sha, "mode": mode, "started": time.time()}
     try:
         for c in ctxs:
