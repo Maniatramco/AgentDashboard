@@ -53,12 +53,12 @@ const PLAN_HTML = `<h2>Task plan (waiting for approval)</h2><p><strong>Goal</str
       let res, j; try { res = await r.fetch(); j = await res.json(); } catch (e) { return r.abort().catch(() => {}); }
       if (savedSettings) j.settings = savedSettings;
       for (const it of (j.snapshot && j.snapshot.items) || [])
-        if (it.kind === 'issue' && it.repo === T.repo && it.number === T.number) it.labels = [...it.labels.filter(l => !l.startsWith('model:')), 'needs-approval', 'model:opus'];
+        if (it.kind === 'issue' && it.repo === T.repo && it.number === T.number) it.labels = [...it.labels.filter(l => !l.startsWith('model:') && l !== 'approved'), 'needs-approval', 'model:opus'];
       r.fulfill({ response: res, body: JSON.stringify(j), headers: { ...res.headers(), 'content-type': 'application/json' } });
     });
     await ctx.route(new RegExp(`/api/detail\\?kind=issue&repo=${T.repo}&id=${T.number}$`), async r => {
       let res, j; try { res = await r.fetch(); j = await res.json(); } catch (e) { return r.abort().catch(() => {}); }
-      j.labels = [...j.labels.filter(l => !l.startsWith('model:')), 'needs-approval', 'model:opus'];
+      j.labels = [...j.labels.filter(l => !l.startsWith('model:') && l !== 'approved'), 'needs-approval', 'model:opus'];
       j.plan = { author: 'github-actions[bot]', created_at: new Date(Date.now() - 4 * 60000).toISOString(), url: j.url, body: PLAN_MD, body_html: PLAN_HTML, version: 1 };
       r.fulfill({ response: res, body: JSON.stringify(j), headers: { ...res.headers(), 'content-type': 'application/json' } });
     });
@@ -185,7 +185,7 @@ const PLAN_HTML = `<h2>Task plan (waiting for approval)</h2><p><strong>Goal</str
     await page.waitForSelector('#startClaudeBtn', { timeout: 20000 });
     await page.click('#startClaudeBtn'); await page.waitForTimeout(300);
     const sc = await page.evaluate(() => ({ sel: document.querySelector('#scModel .appbtn.on')?.dataset.m, txt: document.getElementById('askText').innerText }));
-    ok(`[${tag}] Start Claude offers the model, pre-set from the issue label (opus)`, sc.sel === 'opus' && /plan/.test(sc.txt), sc.sel);
+    ok(`[${tag}] Start Claude offers the model, pre-set from the issue label (opus)`, sc.sel === 'opus' && /plan/.test(sc.txt), sc.sel + ' | ' + sc.txt.replace(/\s+/g, ' ').slice(0, 200));
     await page.click('#scModel [data-m="haiku"]');
     await shot(page, `after-${tag}-start-claude`);
     await page.click('#askYes'); await page.waitForTimeout(600);

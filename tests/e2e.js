@@ -5,7 +5,7 @@ const { chromium } = require('/tmp/shot/node_modules/playwright-core');
 const fs = require('fs'), path = require('path');
 const OUT = process.argv[2] || '/tmp/e2e', TAG = process.argv[3] || 'run';
 fs.mkdirSync(OUT, { recursive: true });
-const URL = 'http://127.0.0.1:8765/v/current/';
+const URL = (process.env.DASH_URL || 'http://127.0.0.1:8765') + '/v/current/';
 const results = []; const blocked = [];
 const ok = (j, name, pass, info) => results.push({ j, name, pass: !!pass, info: info === undefined ? '' : String(info).slice(0, 220) });
 
@@ -171,7 +171,7 @@ const ok = (j, name, pass, info) => results.push({ j, name, pass: !!pass, info: 
       const W = document.documentElement.clientWidth, sw = document.documentElement.scrollWidth;
       // text that overflows its own box (clipped) in the live hero, or boxes overlapping each other
       const over = [...document.querySelectorAll('.node, .task, .kpi, .rel, .row')].filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 2 && getComputedStyle(e).overflowX !== 'auto').map(e => e.className.split(' ')[0]);
-      const boxes = [...document.querySelectorAll('.flow .node')].filter(e => e.offsetParent).map(e => e.getBoundingClientRect());
+      const boxes = [...document.querySelectorAll('.flow .node')].filter(e => e.offsetParent && !e.parentElement.closest('.node'))   /* a repo chip inside the GitHub node is not an overlap */.map(e => e.getBoundingClientRect());
       let overlap = 0; for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) { const a = boxes[i], b = boxes[j]; if (a.left < b.right - 2 && b.left < a.right - 2 && a.top < b.bottom - 2 && b.top < a.bottom - 2) overlap++; }
       // contrast of body text vs surface
       const c = getComputedStyle(document.querySelector('.panel')); return { W, sw, over: [...new Set(over)].slice(0, 6), overlap, fg: getComputedStyle(document.body).color, bg: c.backgroundColor };
