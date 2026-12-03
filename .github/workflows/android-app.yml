@@ -38,7 +38,6 @@ jobs:
           ls -l workshop-*.aab
 
       - name: Publish the unsigned bundle as a release
-        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
