@@ -391,7 +391,24 @@
   }
 
   /* ---------- new task ---------- */
-  dialog#newTask { width: min(720px, 96vw); max-width: none; padding: 0; }
+  dialog#newTask, #setDlg, #planDlg { width: min(720px, 96vw); max-width: none; padding: 0; }
+  .apps.models { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .apps.models .appbtn { --rc: #7c5cff; }
+  .apps.models .appbtn b::before { border-radius: 50%; }
+  .apps.models .appbtn[data-m="opus"] { --rc: #8b5cf6; } .apps.models .appbtn[data-m="sonnet"] { --rc: #2f7df6; } .apps.models .appbtn[data-m="haiku"] { --rc: #16a34a; }
+  .apps.models .appbtn i { font-style: normal; font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; }
+  .chk { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line-2); border-radius: 12px; padding: 10px 12px; background: var(--surface); cursor: pointer; }
+  .chk input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--ink); flex: none; }
+  .chk > span { display: grid; gap: 2px; } .chk .muted { font-size: 12.5px; }
+  .chk.off { opacity: .6; }
+  .approvals { border: 2px solid color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 7%, var(--surface)); }
+  .approvals .phead { flex-wrap: wrap; }
+  .approvals .phead .sub { flex-basis: 100%; }
+  .rows-ap { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .stage { display: inline-flex; align-items: center; gap: 6px; }
+  .plan-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 16px; padding: 12px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line); }
+  .plan-md { border: 1px solid var(--line); border-radius: 12px; padding: 4px 16px; background: var(--surface); }
+  @media (max-width: 700px) { .apps.models { grid-template-columns: 1fr; } .rows-ap { grid-template-columns: minmax(0,1fr) auto; } .rows-ap .c-stage { display: none; } .plan-actions .btn { flex: 1 1 auto; } }
   .nt-head { padding: 18px 22px 6px; }
   .nt-head p { margin: 4px 0 0; color: var(--muted); }
   .nt-body { padding: 10px 22px 6px; display: grid; gap: 16px; }
@@ -632,6 +649,8 @@
   <symbol id="i-gplay" viewBox="0 0 100 100"><path d="M18 8 L58 50 L18 92 Z" fill="#00A0FF"/><path d="M18 8 L72 38 L58 50 Z" fill="#00D26A"/><path d="M18 92 L58 50 L72 62 Z" fill="#FF3A44"/><path d="M58 50 L72 38 L90 48 Q94 50 90 52 L72 62 Z" fill="#FFC400"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
+  <symbol id="i-plan" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></symbol>
   <symbol id="i-ram" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7v10M11 7v10M15 7v10M3 20h18"/></symbol>
 </svg>
 
@@ -662,6 +681,7 @@
       <span id="live" class="livebox" title="How fresh the data is"><span id="dot" class="dot wait"></span><span id="ago">connecting…</span></span>
       <button class="search" id="openPalette" aria-label="Search and jump (Ctrl+K)"><svg class="i"><use href="#i-search"/></svg><span>Search PRs, issues, runners…</span><kbd>Ctrl K</kbd></button>
       <button class="btn ghost sm" id="verBtn" title="Switch dashboard version" onclick="event.stopPropagation(); window.__openVersions && window.__openVersions()">Version</button>
+      <button class="btn ghost icon-btn" id="setBtn" title="Settings: default model, plan first"><svg class="i"><use href="#i-gear"/></svg></button>
       <button class="btn ghost icon-btn" id="themeBtn" title="Switch light / dark"><svg class="i"><use href="#i-moon"/></svg></button>
       <button class="btn ghost icon-btn hide-sm" id="btnRefresh" title="Refresh now"><svg class="i"><use href="#i-refresh"/></svg></button>
       <button class="btn newtask sm" id="btnNew" title="New task (N)"><svg class="i"><use href="#i-plus"/></svg><span>New task</span></button>
@@ -675,6 +695,11 @@
 
       <!-- LIVE -->
       <section class="view on" data-v="live">
+        <div class="panel approvals hidden" id="apPanel">
+          <div class="phead"><svg class="i" style="color:var(--warn)"><use href="#i-plan"/></svg><h3>Waiting for your approval</h3><span class="lcount" id="apCount"></span>
+            <span class="sub">Claude wrote a plan. Read it, then approve or ask for changes. Nothing is built until you approve.</span></div>
+          <div class="list" id="apList"></div>
+        </div>
         <div class="panel hero">
           <div class="phead">
             <h3>Who is working right now</h3>
@@ -838,6 +863,8 @@
       <div><label class="nt-label" for="ntTitle">Title</label><input class="field" id="ntTitle" maxlength="200" placeholder="e.g. Make the Start the bath button pulse gently so kids notice it"></div>
       <div><label class="nt-label" for="ntText">Details <span class="muted" style="font-weight:400">(what should happen, where, anything to avoid)</span></label>
         <textarea class="field" id="ntText" placeholder="The more specific, the better the result. Mention the screen, the button, the words to use."></textarea></div>
+      <div><span class="nt-label">Model <span class="muted" style="font-weight:400">(default from Settings)</span></span><div class="apps models" id="ntModel"></div></div>
+      <label class="chk" id="ntSkipRow"><input type="checkbox" id="ntSkip"> <span><b>Skip planning (tiny fix)</b><span class="muted" id="ntSkipHint">Off: Claude first posts a plan for you to approve, then builds.</span></span></label>
       <div id="ntLapi" class="note hidden">Lapi changes follow Lapi's approval rules: the pull request must pass the tests and checks locally before it is merged.</div>
       <div><span class="nt-label">Preview of the GitHub issue</span><div class="nt-preview" id="ntPreview"></div></div>
       <div class="nt-err" id="ntErr"></div>
@@ -845,6 +872,21 @@
     <div class="nt-foot"><span class="sub">Shortcut: <kbd>N</kbd></span><span class="spacer"></span>
       <button type="button" class="btn" id="ntCancel">Cancel</button><button type="button" class="btn primary" id="ntSubmit">Create task</button></div>
   </form>
+</dialog>
+
+<dialog id="setDlg" aria-label="Settings">
+  <div class="nt-head"><h3>Settings</h3><p>Used for new tasks and for Start Claude. You can still change the model per task.</p></div>
+  <div class="nt-body">
+    <div><span class="nt-label">Default model</span><div class="apps models" id="setModel"></div></div>
+    <label class="chk"><input type="checkbox" id="setPlan"> <span><b>Plan first, then build</b><span class="muted">Claude posts a detailed plan on the issue and waits. It builds only after you press Approve &amp; build (or comment /approve).</span></span></label>
+  </div>
+  <div class="nt-foot"><span class="spacer"></span><button type="button" class="btn" id="setNo">Cancel</button><button type="button" class="btn primary" id="setYes">Save settings</button></div>
+</dialog>
+
+<dialog id="planDlg" aria-label="Plan">
+  <div class="nt-head"><h3 id="planDlgTitle"></h3><p id="planDlgText"></p></div>
+  <div class="nt-body"><textarea class="field" id="planDlgInput" style="min-height:240px"></textarea><div class="nt-err" id="planDlgErr"></div></div>
+  <div class="nt-foot"><span class="spacer"></span><button type="button" class="btn" id="planDlgNo">Cancel</button><button type="button" class="btn primary" id="planDlgYes">Send</button></div>
 </dialog>
 
 <dialog id="zoom"><img id="zoomImg" alt=""></dialog>
@@ -940,6 +982,7 @@ document.addEventListener('click', e => {
 /* ---------------- top bar + summary (12 s data) ---------------- */
 function render(data) {
   last = data;
+  if (data.settings) SET = data.settings;
   const s = data.snapshot;
   const busy = !!data.action;
   $('btnStart').disabled = busy; $('btnStop').disabled = busy; $('btnRefresh').disabled = busy;
@@ -1095,6 +1138,7 @@ function renderLists() {
   // review list on Live: open, non-draft PRs, ready ones first
   const rev = items.filter(i => i.kind === 'pr' && !i.draft && inRepo(i.repo)).sort((a, b) => (!!a.block - !!b.block) || (new Date(b.updated_at) - new Date(a.updated_at)));
   $('reviewNote').textContent = rev.length ? `${rev.filter(p => !p.block).length} ready to merge, ${rev.length} open` : '';
+  renderApprovals();
   $('reviewList').innerHTML = rev.slice(0, 6).map(i => prRow(i)).join('') || emptyState('Nothing to review', 'When Claude opens a pull request, it shows up here.');
 
   let prs = items.filter(i => i.kind === 'pr' && inRepo(i.repo));
@@ -1105,7 +1149,7 @@ function renderLists() {
   const issues = items.filter(i => i.kind === 'issue' && inRepo(i.repo));
   $('issueList').innerHTML = issues.map(i => `<div class="row rows-issue" data-r="${esc(i.repo)}" data-kind="issue" data-repo="${esc(i.repo)}" data-id="${i.number}" tabindex="-1">
       <div><div class="title" title="${esc(i.title)}">#${i.number} ${esc(i.title)}</div><div class="meta">${repo(i.repo)}<span>by ${esc(i.author)}</span><span>${age(i.created_at)} ago</span>${i.comments ? `<span>${i.comments} comments</span>` : ''}</div></div>
-      <div class="c-labels">${i.labels.map(l => pill(l === 'claude' ? 'rev' : 'idle', l, true)).join(' ')}</div>
+      <div class="c-labels">${stagePill(issueStage(i, items))} ${i.labels.filter(l => !['needs-approval', 'approved'].includes(l)).map(l => pill(l === 'claude' ? 'rev' : 'idle', l, true)).join(' ')}</div>
       <div><button class="btn sm" data-kind="issue" data-repo="${esc(i.repo)}" data-id="${i.number}">Open</button></div></div>`).join('')
     || emptyState('No open issues', 'New issues you open on GitHub appear here within a few seconds.');
 
@@ -1404,12 +1448,14 @@ function renderDrawer(d) {
   let tabs = [], h = '';
   if (d.kind === 'pr' || d.kind === 'issue') {
     $('dKicker').innerHTML = `${repo(d.repo)}<span>${d.kind === 'pr' ? 'Pull request' : 'Issue'} #${d.number}</span>` +
-      (d.merged ? pill('rev', 'Merged') : d.state === 'open' ? pill('ok', 'Open') : pill('idle', 'Closed')) + `<span>by ${esc(d.author)}, ${age(d.created_at)} ago</span>`;
+      (d.merged ? pill('rev', 'Merged') : d.state === 'open' ? pill('ok', 'Open') : pill('idle', 'Closed')) + (d.kind === 'issue' && d.state === 'open' ? stagePill(issueStage(d, last?.snapshot?.items)) : '') + `<span>by ${esc(d.author)}, ${age(d.created_at)} ago</span>`;
     $('dTitle').textContent = d.title;
     const shots = d.kind === 'pr' ? extractShots(d) : [];
     tabs = d.kind === 'pr'
       ? [['overview', 'Overview'], ['files', 'Files', d.files.length], ['conversation', 'Conversation', d.comments.length], ['checks', 'Checks', d.checks.length]]
-      : [['overview', 'Overview'], ['conversation', 'Conversation', d.comments.length]];
+      : [['overview', 'Overview'], ...(d.plan || d.labels.includes('needs-approval') || d.labels.includes('approved') ? [['plan', 'Plan', d.plan ? 'v' + d.plan.version : null]] : []), ['conversation', 'Conversation', d.comments.length]];
+    // an issue whose plan waits for Mani opens on the Plan tab
+    if (cur && cur.fresh) { cur.fresh = false; if (d.kind === 'issue' && d.plan && d.labels.includes('needs-approval')) dTab = 'plan'; }
     if (!tabs.some(t => t[0] === dTab)) dTab = 'overview';
     if (dTab === 'overview') {
       if (d.kind === 'pr') {
@@ -1420,6 +1466,8 @@ function renderDrawer(d) {
       h += `<div class="dsec"><h4>What it does</h4><div class="md">${d.body_html || '<span class="muted">No description.</span>'}</div></div>`;
       if (shots.length) h += `<div class="dsec"><h4>Before and after</h4>${shotsHtml(shots)}</div>`;
       else if (d.kind === 'pr') h += `<div class="dsec"><h4>Before and after</h4><div class="sub">No screenshots on this pull request yet.</div></div>`;
+    } else if (dTab === 'plan') {
+      h += planHtml(d);
     } else if (dTab === 'files') {
       const code = d.files.filter(f => !f.binary), bin = d.files.filter(f => f.binary);
       h += code.map(f => `<details class="file" data-name="${esc(f.name)}" ${openFiles.has(f.name) || (code.length <= 3 && !dJson) ? 'open' : ''}>
@@ -1488,6 +1536,7 @@ function renderDrawer(d) {
   body.scrollTop = keepScroll;
   const nl = body.querySelector('pre.runlog'); if (nl && logAtEnd) nl.scrollTop = nl.scrollHeight;
   renderActions(d);
+  if (dTab === 'plan' && d.kind === 'issue') wirePlan(d);
 }
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-dtab]');
@@ -1541,9 +1590,16 @@ function renderActions(d) {
     }
   };
   if ($('startClaudeBtn')) $('startClaudeBtn').onclick = async () => {
-    const has = (d.labels || []).includes('claude');
-    if (await ask(`Start Claude on #${d.number}?`, `<b>${esc(d.title)}</b><br>${has ? 'It already has the claude label, so it is removed and added again to start a new run.' : 'This adds the claude label. Claude starts on your PC and opens a pull request.'}`, 'Start Claude'))
-      doAct({action: 'start_claude', repo: d.repo, number: d.number});
+    const has = (d.labels || []).includes('claude'), approved = (d.labels || []).includes('approved');
+    const cur_m = issueModel(d.labels) || SET.default_model;
+    const what = approved || !SET.plan_first ? 'Claude builds it on your PC and opens a pull request.'
+      : 'Claude first posts a plan on the issue and waits for your approval, then builds it.';
+    const ok = await ask(`Start Claude on #${d.number}?`, `<b>${esc(d.title)}</b><br>${has ? 'It already has the claude label, so it is removed and added again to start a new run.' : 'This adds the claude label.'} ${what}
+      <div class="nt-label" style="margin-top:14px">Model</div><div class="apps models" id="scModel">${modelCards(cur_m)}</div>`, 'Start Claude');
+    if (ok) {
+      const m = document.querySelector('#scModel .appbtn.on')?.dataset.m || cur_m;
+      doAct({action: 'start_claude', repo: d.repo, number: d.number, model: m});
+    }
   };
   if ($('closeBtn')) $('closeBtn').onclick = async () => {
     if (await ask(`Close ${d.kind === 'pr' ? 'pull request' : 'issue'} #${d.number}?`, `<b>${esc(d.title)}</b><br>${d.kind === 'pr' ? 'It is closed without merging. The branch is kept.' : 'You can reopen it on GitHub later.'}`, 'Close', true))
@@ -1580,7 +1636,7 @@ async function pollDrawer() {
   } catch (e) { $('dLive').textContent = 'could not refresh'; }
 }
 function openDrawer(kind, repo_, id) {
-  cur = {kind, repo: repo_, id}; dJson = ''; dData = null; dTab = kind === 'run' ? 'log' : 'overview';
+  cur = {kind, repo: repo_, id, fresh: true}; dJson = ''; dData = null; dTab = kind === 'run' ? 'log' : 'overview';
   $('dActions').dataset.for = ''; $('dActions').className = 'dactions hidden'; $('dTabs').innerHTML = '';
   $('dKicker').innerHTML = repo(repo_); $('dTitle').textContent = '';
   $('dBody').innerHTML = '<div class="skel" style="width:70%;margin-bottom:12px"></div><div class="skel" style="width:90%;margin-bottom:12px"></div><div class="skel" style="width:40%"></div>';
@@ -1834,24 +1890,135 @@ function countUp() {
 }
 document.body.classList.add('first-load'); setTimeout(() => document.body.classList.remove('first-load'), 1400);
 
+/* ---------------- models, settings, plan approval ---------------- */
+const MODELS = [
+  {id: 'opus', name: 'Opus', full: 'claude-opus-5-5', desc: 'Best for hard features. Slower.'},
+  {id: 'sonnet', name: 'Sonnet', full: 'claude-sonnet-5-5', desc: 'Balanced. The default.'},
+  {id: 'haiku', name: 'Haiku', full: 'claude-haiku-5-5', desc: 'Fastest. For small fixes.'}];
+var SET = {default_model: 'sonnet', plan_first: true};
+const modelInfo = (id) => MODELS.find(m => m.id === id) || MODELS[1];
+function modelCards(sel) {
+  return MODELS.map(m => `<button type="button" class="appbtn ${sel === m.id ? 'on' : ''}" data-m="${m.id}" aria-pressed="${sel === m.id}"><b>${m.name}${SET.default_model === m.id ? ' <span class="muted" style="font-weight:500">default</span>' : ''}</b><span>${esc(m.desc)}</span><i>${m.full}</i></button>`).join('');
+}
+function issueModel(labels) { const l = (labels || []).find(x => x.startsWith('model:')); return l ? l.slice(6) : null; }
+// Where an issue is in plan -> approve -> build -> PR
+function issueStage(i, items) {
+  const L = i.labels || [];
+  const pr = (items || []).find(p => p.kind === 'pr' && p.repo === i.repo && new RegExp(`^claude/issue-${i.number}(\\D|$)`).test(p.branch || ''));
+  if (L.includes('needs-approval')) return {k: 'warn', t: 'Waiting for you'};
+  if (pr) return {k: 'ok', t: 'PR ready', pr};
+  if (L.includes('approved')) return {k: 'run', t: 'Building'};
+  if (L.includes('claude') || L.some(l => l.startsWith('model:'))) return {k: 'rev', t: 'Planning'};
+  return null;
+}
+function stagePill(st) { return st ? `<span class="stage" data-stage="${esc(st.t)}">${pill(st.k, st.t)}</span>` : ''; }
+function renderApprovals() {
+  const s = last?.snapshot; if (!s) return;
+  const items = s.items || [];
+  const wait = items.filter(i => i.kind === 'issue' && (i.labels || []).includes('needs-approval') && inRepo(i.repo));
+  $('apPanel').classList.toggle('hidden', !wait.length);
+  $('apCount').textContent = wait.length;
+  $('apList').innerHTML = wait.map(i => `<div class="row rows-ap" data-r="${esc(i.repo)}" data-kind="issue" data-repo="${esc(i.repo)}" data-id="${i.number}" data-tab="plan" tabindex="-1">
+      <div><div class="title" title="${esc(i.title)}">#${i.number} ${esc(i.title)}</div><div class="meta">${repo(i.repo)}<span>${age(i.updated_at || i.created_at)} ago</span>${issueModel(i.labels) ? `<span>${esc(modelInfo(issueModel(i.labels)).name)}</span>` : ''}</div></div>
+      <div class="c-stage">${stagePill({k: 'warn', t: 'Waiting for you'})}</div>
+      <div><button class="btn sm primary" data-kind="issue" data-repo="${esc(i.repo)}" data-id="${i.number}" data-tab="plan">Review plan</button></div></div>`).join('');
+}
+
+function openSettings() {
+  let m = SET.default_model;
+  const draw = () => { $('setModel').innerHTML = modelCards(m); };
+  $('setModel').onclick = (e) => { const b = e.target.closest('[data-m]'); if (b) { m = b.dataset.m; draw(); } };
+  $('setPlan').checked = SET.plan_first !== false; draw();
+  $('setNo').onclick = () => $('setDlg').close();
+  $('setYes').onclick = async () => {
+    const r = await fetch('/api/settings', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'},
+      body: JSON.stringify({default_model: m, plan_first: $('setPlan').checked})});
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.settings) { SET = j.settings; toast(`Saved. Default model: ${modelInfo(SET.default_model).name}. Plan first: ${SET.plan_first ? 'on' : 'off'}.`); $('setDlg').close(); }
+    else toast('Could not save settings', true);
+  };
+  $('setDlg').showModal();
+}
+$('setBtn').onclick = openSettings;
+// model cards inside the Start Claude confirm
+document.addEventListener('click', e => {
+  const b = e.target.closest('#scModel [data-m]'); if (!b) return;
+  b.parentElement.querySelectorAll('.appbtn').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); });
+});
+
+function planDialog(title, text, value, yesText) {
+  return new Promise(res => {
+    $('planDlgTitle').textContent = title; $('planDlgText').innerHTML = text; $('planDlgInput').value = value || ''; $('planDlgErr').textContent = '';
+    $('planDlgYes').textContent = yesText;
+    const done = (v) => { $('planDlg').close(); $('planDlgYes').onclick = $('planDlgNo').onclick = null; res(v); };
+    $('planDlgNo').onclick = () => done(null);
+    $('planDlgYes').onclick = () => { const v = $('planDlgInput').value.trim(); if (!v) { $('planDlgErr').textContent = 'Write something first.'; return; } done(v); };
+    $('planDlg').showModal(); $('planDlgInput').focus();
+  });
+}
+function planBodyForEdit(plan) {
+  return (plan.body || '').replace(/^\s*## Task plan[^\n]*\n+/, '').replace(/\n*Reply \/approve[^\n]*\s*$/, '').trim();
+}
+function planHtml(d) {
+  const st = issueStage(d, last?.snapshot?.items) || (d.labels.includes('needs-approval') ? {k: 'warn', t: 'Waiting for you'} : null);
+  const waiting = d.labels.includes('needs-approval'), approved = d.labels.includes('approved');
+  const m = modelInfo(issueModel(d.labels) || SET.default_model);
+  let h = `<div class="facts">${stagePill(st)}${pill('idle', 'Model: ' + m.name, true)}${d.plan ? pill('idle', `Plan v${d.plan.version}, ${age(d.plan.created_at)} ago`, true) : ''}</div>`;
+  if (!d.plan) return h + `<div class="allquiet">${icon('queue')}<div><b>${approved ? 'No plan: this task was approved without one' : 'No plan yet'}</b>${approved ? 'Claude builds from the issue text.' : 'Claude posts the plan here as a comment that starts with “## Task plan”. It usually takes a few minutes.'}</div></div>`;
+  if (d.state === 'open') h += `<div class="plan-actions">
+      <button class="btn primary" id="apApprove" ${approved && !waiting ? 'disabled' : ''}>${icon('check')}Approve &amp; build</button>
+      <button class="btn" id="apChanges">Request changes</button>
+      <button class="btn" id="apEdit">Edit plan</button>
+      <span class="sub">${approved && !waiting ? 'Already approved: Claude is building or has built it.' : 'Nothing is built until you approve.'}</span></div>`;
+  return h + `<div class="plan-md md">${d.plan.body_html || ''}</div>`;
+}
+function wirePlan(d) {
+  const m = modelInfo(issueModel(d.labels) || SET.default_model);
+  if ($('apApprove')) $('apApprove').onclick = async () => {
+    if (await ask(`Approve the plan for #${d.number}?`, `<b>${esc(d.title)}</b><br>Claude builds exactly what the plan says with <b>${esc(m.name)}</b> (${esc(m.full)}), then opens a pull request with screenshots for you to review.<br><br>This adds the <code>approved</code> label.`, 'Approve & build'))
+      doAct({action: 'approve', repo: d.repo, number: d.number});
+  };
+  if ($('apChanges')) $('apChanges').onclick = async () => {
+    const text = await planDialog(`Request changes to the plan for #${d.number}`, 'Say what to change. This is posted as a comment and Claude replies with a new plan version. Nothing is built.', '', 'Post and re-plan');
+    if (text) doAct({action: 'request_changes', repo: d.repo, number: d.number, text});
+  };
+  if ($('apEdit')) $('apEdit').onclick = async () => {
+    const text = await planDialog(`Edit the plan for #${d.number}`, 'Change the plan yourself. It is posted as <b>## Task plan (edited by Mani)</b> and approved, so Claude builds your version.', planBodyForEdit(d.plan), 'Review and approve');
+    if (!text) return;
+    if (await ask(`Post your plan and start building #${d.number}?`, `Your edited plan is posted as a comment and the task is approved. Claude builds it with <b>${esc(m.name)}</b>.<pre class="runlog" style="max-height:30vh;margin-top:10px">${esc(text)}</pre>`, 'Post plan & build'))
+      doAct({action: 'edit_plan', repo: d.repo, number: d.number, text});
+  };
+}
+
 /* ---------------- new task ---------------- */
 const APP_INFO = {'little-kitchen': 'Cooking game for kids', 'muddy-paws-spa': 'Pet spa game', 'Book': 'Reading app', 'Lapi': 'Lapi platform'};
-let ntRepo = null, ntKind = 'New feature';
+let ntRepo = null, ntKind = 'New feature', ntModel = 'sonnet';
 function ntRender() {
   $('ntApps').innerHTML = REPOS.map(r => `<button type="button" class="appbtn ${ntRepo === r ? 'on' : ''}" data-r="${r}" data-app="${r}"><b>${esc(r)}</b><span>${esc(APP_INFO[r])}</span></button>`).join('');
   document.querySelectorAll('#ntKind button').forEach(b => b.classList.toggle('on', b.dataset.k === ntKind));
+  $('ntModel').innerHTML = modelCards(ntModel);
+  const planOff = !SET.plan_first;
+  $('ntSkip').disabled = planOff; if (planOff) $('ntSkip').checked = true;
+  $('ntSkipRow').classList.toggle('off', planOff);
+  $('ntSkipHint').textContent = planOff ? 'Planning is switched off in Settings, so Claude builds straight away.'
+    : $('ntSkip').checked ? 'On: no plan. Claude builds straight away. Use it only for tiny, obvious fixes.' : 'Off: Claude first posts a plan for you to approve, then builds.';
   $('ntLapi').classList.toggle('hidden', ntRepo !== 'Lapi');
-  const t = $('ntTitle').value.trim(), d = $('ntText').value.trim();
+  const t = $('ntTitle').value.trim(), d = $('ntText').value.trim(), skip = $('ntSkip').checked;
   $('ntPreview').innerHTML = `<div class="sub">${ntRepo ? repo(ntRepo) : '<span class="muted">Pick an app</span>'}</div>
     <div style="font-weight:700;margin:6px 0">${esc(t) || '<span class="muted">Title</span>'}</div>
-    <div><b>Type:</b> ${esc(ntKind)}</div><div style="white-space:pre-wrap;margin-top:6px">${esc(d) || '<span class="muted">Details</span>'}</div>`;
+    <div><b>Type:</b> ${esc(ntKind)}</div><div><b>Model:</b> ${esc(modelInfo(ntModel).name)} <span class="muted">(${esc(modelInfo(ntModel).full)})</span></div>
+    <div><b>Planning:</b> ${skip ? 'skipped (tiny fix)' : 'plan first, then build'}</div>
+    <div style="white-space:pre-wrap;margin-top:6px">${esc(d) || '<span class="muted">Details</span>'}</div>
+    <div class="sub" style="margin-top:8px">Labels: <code>model:${esc(ntModel)}</code>${skip ? ' <code>approved</code>' : ''}</div>`;
 }
 function openNewTask(prefRepo) {
-  ntRepo = prefRepo || repoFilter || null; ntKind = 'New feature';
-  $('ntTitle').value = ''; $('ntText').value = ''; $('ntErr').textContent = '';
+  ntRepo = prefRepo || repoFilter || null; ntKind = 'New feature'; ntModel = SET.default_model || 'sonnet';
+  $('ntTitle').value = ''; $('ntText').value = ''; $('ntErr').textContent = ''; $('ntSkip').checked = false;
   $('ntTitle').classList.remove('invalid');
   ntRender(); $('newTask').showModal(); $('ntTitle').focus();
 }
+$('ntModel').onclick = (e) => { const b = e.target.closest('[data-m]'); if (b) { ntModel = b.dataset.m; ntRender(); } };
+$('ntSkip').onchange = () => ntRender();
 $('btnNew').onclick = () => openNewTask();
 $('ntApps').onclick = (e) => { const b = e.target.closest('[data-app]'); if (b) { ntRepo = b.dataset.app; ntRender(); } };
 $('ntKind').onclick = (e) => { const b = e.target.closest('[data-k]'); if (b) { ntKind = b.dataset.k; ntRender(); } };
@@ -1862,11 +2029,14 @@ $('ntSubmit').onclick = async () => {
   if (!ntRepo) { $('ntErr').textContent = 'Pick the app this task is for.'; return; }
   if (title.length < 4) { $('ntErr').textContent = 'Write a title of at least 4 characters.'; $('ntTitle').classList.add('invalid'); $('ntTitle').focus(); return; }
   $('newTask').close();
-  const ok = await ask('Create this task on GitHub?', `${repo(ntRepo)} <b>${esc(title)}</b><br>Type: ${esc(ntKind)}<br><br>It is opened as an issue by Maniatramco. Claude starts on it automatically.`
+  const skip = $('ntSkip').checked, mi = modelInfo(ntModel);
+  const ok = await ask('Create this task on GitHub?', `${repo(ntRepo)} <b>${esc(title)}</b><br>Type: ${esc(ntKind)}<br>Model: <b>${esc(mi.name)}</b> <span class="muted">(${esc(mi.full)})</span><br><br>`
+    + (skip ? 'It is opened as an issue by Maniatramco. Planning is skipped: Claude starts building straight away.'
+            : 'It is opened as an issue by Maniatramco. Claude first posts a detailed plan and waits for your approval. It shows up under <b>Waiting for your approval</b>.')
     + (ntRepo === 'Lapi' ? `<div class="note" style="margin-top:10px">Lapi changes follow Lapi's approval rules.</div>` : ''), 'Create task');
   if (!ok) { $('newTask').showModal(); return; }
   const r = await fetch('/api/act', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'},
-    body: JSON.stringify({action: 'create_issue', repo: ntRepo, title, kind: ntKind, text})});
+    body: JSON.stringify({action: 'create_issue', repo: ntRepo, title, kind: ntKind, text, model: ntModel, skip_plan: skip})});
   const j = await r.json().catch(() => ({}));
   if (r.ok) {
     toastLink(j.message || 'Task created', j.url); go('live'); window.lastFlowsTxt = ''; loadFlows();
