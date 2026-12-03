@@ -74,6 +74,20 @@ class QueueScript(unittest.TestCase):
         self.assertNotIn("END", open(la).read())
         self.assertEqual(self.listq(), [])
 
+    def test_runs_under_bash_e_when_the_queue_dir_is_not_ours(self):
+        # Actions runs steps with bash -e, and the dashboard creates the folder as root, so the runner's chmod fails.
+        # That must not end the release (Book run 47154910597 stopped with exit 1 and no message).
+        shim = os.path.join(self.dir, "bin")
+        os.makedirs(shim)
+        with open(os.path.join(shim, "chmod"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(shim, "chmod"), 0o755)
+        env = dict(os.environ, PATH=shim + ":" + os.environ["PATH"])
+        r = subprocess.run(["bash", "-e", "-c", f". {self.tool}; bq_enter Book 'Publish (internal)'; echo BUILDING"],
+                           capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("BUILDING", r.stdout)
+
     def test_dead_holder_is_dropped(self):
         os.makedirs(self.q)
         with open(os.path.join(self.q, "0000000000500-dead.json"), "w") as f:
@@ -147,6 +161,27 @@ class Coordinator(unittest.TestCase):
              "error": "Failed at: Build the signed AAB (Flutter)", "created_at": "2026-12-03T16:00:00Z"}
         c = S.coordinator([t], [])
         self.assertEqual(c["done"][0]["outcome"], "failed")
+
+
+class Installer(unittest.TestCase):
+    def test_crlf_checkout_still_installs_lf(self):
+        import base64, re as _re
+        src = open(os.path.join(HERE, "..", "app", "server.py")).read()
+        script = _re.search(r"INSTALL_QUEUE_SCRIPT = r\'\'\'(.*?)\'\'\'", src, _re.S).group(1)
+        t = tempfile.mkdtemp()
+        crlf = os.path.join(t, "build-queue.sh")
+        with open(TOOL, "rb") as f, open(crlf, "wb") as g:
+            g.write(f.read().replace(b"\n", b"\r\n"))
+        sent = {}
+        S.QUEUE_TOOL = crlf
+        S.run = lambda args, timeout=30, text=True: (sent.update(args=args) or (0, ""))
+        S.install_queue_tool()
+        b64 = sent["args"][sent["args"].index("q") + 2]
+        self.assertNotIn(b"\r", base64.b64decode(b64))
+        script = script.replace("/home/* /root", t + "/nohome")
+        r = subprocess.run(["bash", "-c", script, "q", t + "/q", b64, "x"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(b"\r", open(t + "/q/queue.sh", "rb").read())
 
 
 if __name__ == "__main__":

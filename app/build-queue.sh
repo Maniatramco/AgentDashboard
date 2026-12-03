@@ -37,13 +37,13 @@ _bq_live() { # live tickets, oldest request first; drops dead ones
   local f
   for f in "$BQ_DIR"/*.json; do
     [ -f "$f" ] || continue
-    if _bq_alive "$f"; then echo "$f"; else rm -f "$f" "${f%.json}.cancel"; fi
+    if _bq_alive "$f"; then echo "$f"; else rm -f "$f" "${f%.json}.cancel" 2>/dev/null; fi
   done | sort
 }
 
 bq_leave() {
   [ -n "${BQ_WATCH:-}" ] && kill "$BQ_WATCH" 2>/dev/null
-  [ -n "${BQ_TICKET:-}" ] && rm -f "$BQ_TICKET" "${BQ_TICKET%.json}.cancel"
+  [ -n "${BQ_TICKET:-}" ] && rm -f "$BQ_TICKET" "${BQ_TICKET%.json}.cancel" 2>/dev/null || true
   BQ_TICKET=""
 }
 
@@ -64,9 +64,9 @@ bq_enter() { # repo what [id] [requested_epoch_ms]
   fi
   [ -z "$ms" ] && ms=$(date +%s%3N)
   BQ_REQ_ISO=$(date -u -d "@$((ms / 1000))" +%Y-%m-%dT%H:%M:%SZ)
-  mkdir -p "$BQ_DIR" 2>/dev/null; chmod 1777 "$BQ_DIR" 2>/dev/null
+  mkdir -p "$BQ_DIR" 2>/dev/null || true; chmod 1777 "$BQ_DIR" 2>/dev/null || true   # the dashboard made it as root: a runner may not chmod it
   BQ_TICKET="$BQ_DIR/$(printf '%013d' "$ms")-$(printf '%s' "$BQ_ID" | tr -c 'A-Za-z0-9._-' '_').json"
-  rm -f "${BQ_TICKET%.json}.cancel"
+  rm -f "${BQ_TICKET%.json}.cancel" 2>/dev/null || true
   _bq_write waiting null
   trap 'bq_leave' EXIT
   trap 'bq_leave; exit 130' INT
