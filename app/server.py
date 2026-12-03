@@ -1,0 +1,1696 @@
+"""GitHub Runners dashboard - local web server (127.0.0.1 only).
+
+Shows the self-hosted runners in WSL (Ubuntu), their jobs, recent workflow runs and PC load.
+GitHub is queried with the Maniatramco account via `gh auth token --user Maniatramco`;
+the token stays in this process's memory and is never sent to the page or written to disk.
+"""
+import ctypes
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOST, PORT = "127.0.0.1", 8765
+OWNER = "Maniatramco"
+REPOS = ["little-kitchen", "muddy-paws-spa", "Book", "Lapi"]
+DISTRO = "Ubuntu"
+REFRESH_SECONDS = 12
+HERE = os.path.dirname(os.path.abspath(__file__))
+NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
+DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+
+SERVER_VERSION = str(int(os.path.getmtime(os.path.join(HERE, "index.html"))))  # page reloads itself when this changes
+pool = ThreadPoolExecutor(max_workers=16)
+state_lock = threading.Lock()
+state = {"snapshot": None, "action": None, "action_msg": "", "action_started": None}
+wake = threading.Event()
+job_cache = {}     # run id -> jobs list (only for completed runs)
+issue_cache = {}   # repo -> (fetched_at, {title: {...}})
+
+
+# ---------------------------------------------------------------- helpers
+def run(args, timeout=30, text=True):
+    try:
+        p = subprocess.run(args, capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
+        out = p.stdout
+        if text:
+            out = out.decode("utf-16-le" if out[1:2] == b"\x00" else "utf-8", "replace")
+        return p.returncode, out
+    except Exception as e:  # noqa: BLE001
+        return 1, "" if text else b""
+
+
+def gh_token():
+    code, out = run(["gh", "auth", "token", "--user", OWNER], timeout=15)
+    return out.strip() if code == 0 else None
+
+
+_etag_cache = {}   # (path, accept) -> (etag, data); 304 answers don't count against the API rate limit
+_etag_lock = threading.Lock()
+
+
+def gh_get(path, token, accept="application/vnd.github+json"):
+    key = (path, accept)
+    headers = {"Authorization": "Bearer " + token, "Accept": accept,
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "local-runners-dashboard"}
+    with _etag_lock:
+        cached = _etag_cache.get(key)
+    if cached:
+        headers["If-None-Match"] = cached[0]
+    req = urllib.request.Request("https://api.github.com/" + path, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read())
+            etag = r.headers.get("ETag")
+            if etag:
+                with _etag_lock:
+                    _etag_cache[key] = (etag, data)
+            return data
+    except urllib.error.HTTPError as e:
+        if e.code == 304 and cached:
+            return cached[1]
+        raise
+
+
+def gh_send(method, path, token, body=None):
+    """Write call (merge / close / comment / delete branch). Returns (status, json)."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        "https://api.github.com/" + path, data=data, method=method,
+        headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "local-runners-dashboard",
+                 "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read())
+        except Exception:  # noqa: BLE001
+            return e.code, {"message": str(e)}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def gh_job_log(repo, job_id, token):
+    """Text log of a finished job (GitHub redirects to a signed URL; fetch that without our token)."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(f"https://api.github.com/repos/{OWNER}/{repo}/actions/jobs/{job_id}/logs",
+                                 headers={"Authorization": "Bearer " + token, "User-Agent": "local-runners-dashboard"})
+    try:
+        opener.open(req, timeout=20)
+        return ""
+    except urllib.error.HTTPError as e:
+        loc = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) else None
+        if not loc:
+            return ""
+    with urllib.request.urlopen(urllib.request.Request(loc, headers={"User-Agent": "local-runners-dashboard"}),
+                                timeout=30) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def wsl_running():
+    code, out = run(["wsl.exe", "-l", "--running", "-q"], timeout=15)
+    return any(line.strip().replace("\x00", "") == DISTRO for line in out.splitlines())
+
+
+def keepalive_pids():
+    code, out = run(["powershell", "-NoProfile", "-Command",
+                     "Get-CimInstance Win32_Process -Filter \"Name='wsl.exe'\" | "
+                     "Where-Object { $_.CommandLine -match 'sleep infinity' } | ForEach-Object { $_.ProcessId }"],
+                    timeout=20)
+    return [int(x) for x in out.split() if x.isdigit()]
+
+
+def parse_time(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+
+
+# ---------------------------------------------------------------- PC stats
+class MEMSTAT(ctypes.Structure):
+    _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+
+_last_cpu = None
+
+
+def cpu_percent():
+    global _last_cpu
+    idle, kern, user = (ctypes.c_ulonglong() for _ in range(3))
+    ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user))
+    now = (idle.value, kern.value + user.value)
+    pct = None
+    if _last_cpu:
+        di, dt = now[0] - _last_cpu[0], now[1] - _last_cpu[1]
+        pct = round(100 * (dt - di) / dt, 1) if dt else 0
+    _last_cpu = now
+    return pct
+
+
+def pc_stats(wsl_up):
+    m = MEMSTAT(); m.dwLength = ctypes.sizeof(MEMSTAT)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+    du = shutil.disk_usage("C:\\")
+    stats = {
+        "cpu_percent": cpu_percent(), "cpu_count": os.cpu_count(),
+        "win_ram_total": m.ullTotalPhys, "win_ram_used": m.ullTotalPhys - m.ullAvailPhys,
+        "disk_total": du.total, "disk_used": du.used,
+        "wsl": None,
+    }
+    if wsl_up:
+        code, out = run(["wsl.exe", "-d", DISTRO, "--exec", "sh", "-c",
+                         "cat /proc/loadavg; free -b | sed -n 2p; df -B1 / | sed -n 2p; nproc"], timeout=15)
+        try:
+            lines = out.strip().splitlines()
+            load = float(lines[0].split()[0])
+            mem = lines[1].split(); disk = lines[2].split()
+            stats["wsl"] = {"load1": load, "cpus": int(lines[3]),
+                            "ram_total": int(mem[1]), "ram_used": int(mem[1]) - int(mem[6]),
+                            "disk_total": int(disk[1]), "disk_used": int(disk[2])}
+        except Exception:  # noqa: BLE001
+            pass
+    return stats
+
+
+def service_states(wsl_up):
+    if not wsl_up:
+        return {}
+    code, out = run(["wsl.exe", "-d", DISTRO, "--exec", "bash", "-c",
+                     "for u in /etc/systemd/system/actions.runner.*.service; do n=$(basename $u .service); "
+                     "echo ${n##*.}=$(systemctl is-active $n); done"], timeout=15)
+    res = {}
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.strip().split("=", 1)
+            res[k] = v
+    return res
+
+
+# ---------------------------------------------------------------- GitHub data
+def repo_issues(repo, token):
+    cached = issue_cache.get(repo)
+    if cached and time.time() - cached[0] < 60:
+        return cached[1]
+    items = gh_get(f"repos/{OWNER}/{repo}/issues?state=all&per_page=50", token)
+    by_title = {}
+    for it in items:
+        by_title.setdefault(it["title"], {"number": it["number"], "url": it["html_url"],
+                                          "kind": "PR" if "pull_request" in it else "Issue"})
+    # the issue list can lag behind (e.g. during GitHub incidents); issue events are current
+    try:
+        for ev in gh_get(f"repos/{OWNER}/{repo}/issues/events?per_page=100", token):
+            it = ev.get("issue") or {}
+            if it.get("title") and it["title"] not in by_title:
+                by_title[it["title"]] = {"number": it["number"], "url": it["html_url"],
+                                         "kind": "PR" if "pull_request" in it else "Issue"}
+    except Exception:  # noqa: BLE001
+        pass
+    issue_cache[repo] = (time.time(), by_title)
+    return by_title
+
+
+def run_jobs(repo, run_obj, token):
+    rid = run_obj["id"]
+    if rid in job_cache:
+        return job_cache[rid]
+    jobs = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{rid}/jobs?per_page=20", token).get("jobs", [])
+    slim = [{"name": j["name"], "status": j["status"], "conclusion": j["conclusion"],
+             "runner": j.get("runner_name"), "started_at": j.get("started_at"),
+             "completed_at": j.get("completed_at"), "url": j.get("html_url"),
+             "steps": [{"name": s["name"], "status": s["status"], "conclusion": s["conclusion"]}
+                       for s in j.get("steps", [])]} for j in jobs]
+    if run_obj["status"] == "completed":
+        job_cache[rid] = slim
+    return slim
+
+
+def repo_data(repo, token):
+    runners = gh_get(f"repos/{OWNER}/{repo}/actions/runners", token).get("runners", [])
+    runs = gh_get(f"repos/{OWNER}/{repo}/actions/runs?per_page=20", token).get("workflow_runs", [])
+    try:
+        issues = repo_issues(repo, token)
+    except Exception:  # noqa: BLE001
+        issues = {}
+    return repo, runners, runs, issues
+
+
+_gh_status = {"at": 0, "data": None}
+
+
+def github_status():
+    """Actions / Webhooks / Issues status from githubstatus.com (cached 60 s)."""
+    if time.time() - _gh_status["at"] < 60 and _gh_status["data"] is not None:
+        return _gh_status["data"]
+    try:
+        req = urllib.request.Request("https://www.githubstatus.com/api/v2/components.json",
+                                     headers={"User-Agent": "local-runners-dashboard"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            comps = json.loads(r.read()).get("components", [])
+        data = [{"name": c["name"], "status": c["status"]} for c in comps
+                if c["name"] in ("Actions", "Webhooks", "Issues", "API Requests")]
+    except Exception:  # noqa: BLE001
+        data = _gh_status["data"] or []
+    _gh_status.update(at=time.time(), data=data)
+    return data
+
+
+def build_snapshot():
+    t0 = time.time()
+    status_f = pool.submit(github_status)
+    wsl_up_f = pool.submit(wsl_running)
+    token = gh_token()
+    wsl_up = wsl_up_f.result()
+    svc_f = pool.submit(service_states, wsl_up)
+    pc_f = pool.submit(pc_stats, wsl_up)
+    snap = {"generated_at": datetime.now(timezone.utc).isoformat(), "wsl_up": wsl_up,
+            "error": None, "runners": [], "runs": [], "pc": None}
+    if not token:
+        snap["error"] = f"gh is not logged in as {OWNER}"
+    else:
+        results = []
+        errors = []
+        for f in [pool.submit(repo_data, r, token) for r in REPOS]:
+            try:
+                results.append(f.result())
+            except Exception as e:  # noqa: BLE001
+                errors.append(str(e))
+        if errors:
+            snap["error"] = "Some GitHub requests failed: " + "; ".join(errors[:2])
+
+        all_runs = []
+        for repo, runners, runs, issues in results:
+            for rn in runners:
+                snap["runners"].append({"repo": repo, "name": rn["name"], "status": rn["status"],
+                                        "busy": rn["busy"], "labels": [l["name"] for l in rn.get("labels", [])],
+                                        "job": None})
+            for r in runs:
+                all_runs.append((repo, r, issues))
+        all_runs.sort(key=lambda x: x[1]["created_at"], reverse=True)
+        active = [x for x in all_runs if x[1]["status"] != "completed"]
+        recent = all_runs[:20]
+        # the latest finished Claude sessions, kept even when releases/screenshots push them out of the top 20
+        snap["claude_runs"] = [{"id": r["id"], "repo": repo, "title": r.get("display_title"), "workflow": r["name"],
+                                "conclusion": r["conclusion"], "created_at": r["created_at"]}
+                               for repo, r, _ in all_runs
+                               if "claude" in r["name"].lower() and r["status"] == "completed" and r["conclusion"] in ("success", "failure")][:10]
+        chosen = {x[1]["id"]: x for x in active + recent}
+        job_futs = {rid: pool.submit(run_jobs, x[0], x[1], token) for rid, x in chosen.items()}
+
+        for rid, (repo, r, issues) in sorted(chosen.items(), key=lambda kv: kv[1][1]["created_at"], reverse=True):
+            try:
+                jobs = job_futs[rid].result()
+            except Exception:  # noqa: BLE001
+                jobs = []
+            link = None
+            if r.get("pull_requests"):
+                pr = r["pull_requests"][0]
+                link = {"kind": "PR", "number": pr["number"],
+                        "url": f"https://github.com/{OWNER}/{repo}/pull/{pr['number']}"}
+            elif r.get("display_title") in issues:
+                link = issues[r["display_title"]]
+            started = parse_time(r.get("run_started_at"))
+            ended = parse_time(r["updated_at"]) if r["status"] == "completed" else datetime.now(timezone.utc)
+            runners_used = sorted({j["runner"] for j in jobs if j["runner"]})
+            snap["runs"].append({
+                "id": r["id"], "repo": repo, "workflow": r["name"], "title": r.get("display_title"), "event": r["event"],
+                "status": r["status"], "conclusion": r["conclusion"], "url": r["html_url"],
+                "link": link, "runners": runners_used, "created_at": r["created_at"],
+                "started_at": r.get("run_started_at"),
+                "duration_s": int((ended - started).total_seconds()) if started and ended else None,
+                "jobs": jobs,
+            })
+            for j in jobs:
+                if j["status"] == "in_progress" and j["runner"]:
+                    for rn in snap["runners"]:
+                        if rn["name"] == j["runner"]:
+                            st = parse_time(j["started_at"])
+                            rn["job"] = {"repo": repo, "run_id": r["id"], "workflow": r["name"], "title": r.get("display_title"),
+                                         "url": j["url"] or r["html_url"], "link": link,
+                                         "started_at": j["started_at"],
+                                         "running_s": int((datetime.now(timezone.utc) - st).total_seconds()) if st else None}
+
+        snap["items"] = []
+        extra = {r: sorted({x["link"]["number"] for x in snap["runs"]
+                            if x["repo"] == r and x.get("link") and x["link"].get("kind") == "Issue"})
+                 for r in REPOS}
+        item_futs = [pool.submit(repo_items, r, token, extra[r]) for r in REPOS]
+        for f in item_futs:
+            try:
+                snap["items"].extend(f.result())
+            except Exception as e:  # noqa: BLE001
+                errors.append(str(e))
+        snap["items"].sort(key=lambda x: x["updated_at"], reverse=True)
+        snap["releases"] = []
+        for f in [pool.submit(release_summary, r, token) for r in REPOS]:
+            try:
+                rs = f.result()
+                if rs:
+                    snap["releases"].append(rs)
+            except Exception:  # noqa: BLE001
+                pass
+
+    svc = svc_f.result()
+    for rn in snap["runners"]:
+        rn["service"] = "Running" if svc.get(rn["name"]) == "active" else "Stopped"
+    snap["pc"] = pc_f.result()
+    snap["github_status"] = status_f.result()
+    snap["took_ms"] = int((time.time() - t0) * 1000)
+    return snap
+
+
+# ---------------------------------------------------------------- review: PRs, issues, details, actions
+_tok = {"at": 0, "v": None}
+
+
+def token_cached():
+    if time.time() - _tok["at"] > 300 or not _tok["v"]:
+        _tok.update(at=time.time(), v=gh_token())
+    return _tok["v"]
+
+
+def checks_summary(repo, sha, token):
+    runs = gh_get(f"repos/{OWNER}/{repo}/commits/{sha}/check-runs?per_page=50", token).get("check_runs", [])
+    items = [{"name": c["name"], "status": c["status"], "conclusion": c["conclusion"], "url": c["html_url"]}
+             for c in runs]
+    if not items:
+        state_ = "none"
+    elif any(c["conclusion"] in ("failure", "timed_out", "cancelled", "action_required") for c in items):
+        state_ = "failing"
+    elif any(c["status"] != "completed" for c in items):
+        state_ = "running"
+    else:
+        state_ = "passing"
+    return state_, items
+
+
+def pr_summary(repo, n, token):
+    pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
+    cstate, _ = checks_summary(repo, pr["head"]["sha"], token)
+    comments = gh_get(f"repos/{OWNER}/{repo}/issues/{n}/comments?per_page=100", token)
+    shots = any("pr-screenshots" in (c.get("body") or "") for c in comments)
+    return pr, cstate, shots, len(comments)
+
+
+def merge_block_reason(pr, cstate):
+    if pr.get("merged"):
+        return "Already merged."
+    if pr["state"] != "open":
+        return "This PR is closed."
+    if pr.get("draft"):
+        return "This PR is a draft."
+    if cstate == "failing":
+        return "Checks are failing."
+    if cstate == "running":
+        return "Checks are still running."
+    if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
+        return "It has merge conflicts with the base branch."
+    if pr.get("mergeable") is None:
+        return "GitHub is still working out if it can be merged. Try again in a few seconds."
+    if pr.get("mergeable_state") == "blocked":
+        return "Branch protection rules block merging (required reviews or checks)."
+    return None
+
+
+def issue_row(repo, it, token):
+    is_pr = "pull_request" in it
+    row = {"kind": "pr" if is_pr else "issue", "repo": repo, "number": it["number"], "title": it["title"],
+           "author": it["user"]["login"], "created_at": it["created_at"], "updated_at": it["updated_at"],
+           "url": it["html_url"], "labels": [l["name"] for l in it.get("labels", [])],
+           "comments": it.get("comments", 0)}
+    if is_pr:
+        try:
+            pr, cstate, shots, _ = pr_summary(repo, it["number"], token)
+            row.update(checks=cstate, screenshots=shots, draft=pr.get("draft"),
+                       mergeable=pr.get("mergeable"), mergeable_state=pr.get("mergeable_state"),
+                       branch=pr["head"]["ref"], block=merge_block_reason(pr, cstate))
+        except Exception as e:  # noqa: BLE001
+            row.update(checks="?", error=str(e))
+    return row
+
+
+pr_pool = ThreadPoolExecutor(max_workers=12)
+_pr_cache = {}  # (repo, n) -> (key, fetched_at, summary)
+
+
+def pr_row(repo, p, token):
+    """Row for an open PR. The slow part (mergeable, checks, screenshots) is cached until the PR changes;
+    it is re-checked every 20 s only while checks run or GitHub is still computing mergeability."""
+    key = (p["updated_at"], p["head"]["sha"])
+    cached = _pr_cache.get((repo, p["number"]))
+    fresh = cached and cached[0] == key and (
+        time.time() - cached[1] < 20 or (cached[2]["checks"] not in ("running",) and cached[2]["mergeable"] is not None))
+    if fresh:
+        summ = cached[2]
+    else:
+        try:
+            pr, cstate, shots, _ = pr_summary(repo, p["number"], token)
+            summ = {"checks": cstate, "screenshots": shots, "mergeable": pr.get("mergeable"),
+                    "mergeable_state": pr.get("mergeable_state"), "block": merge_block_reason(pr, cstate)}
+        except Exception as e:  # noqa: BLE001
+            summ = {"checks": "?", "screenshots": None, "mergeable": None, "mergeable_state": None, "block": str(e)}
+        _pr_cache[(repo, p["number"])] = (key, time.time(), summ)
+    row = {"kind": "pr", "repo": repo, "number": p["number"], "title": p["title"], "author": p["user"]["login"],
+           "created_at": p["created_at"], "updated_at": p["updated_at"], "url": p["html_url"],
+           "labels": [l["name"] for l in p.get("labels", [])], "draft": p.get("draft"), "branch": p["head"]["ref"]}
+    row.update(summ)
+    return row
+
+
+def repo_items(repo, token, extra_numbers=()):
+    """Open PRs (from the pulls list) + open issues (issues list, plus issues seen in recent runs,
+    because GitHub's issue list can lag behind)."""
+    seen, out = set(), []
+    pulls = gh_get(f"repos/{OWNER}/{repo}/pulls?state=open&per_page=50", token)
+    for row in pr_pool.map(lambda p: pr_row(repo, p, token), pulls):
+        out.append(row); seen.add(row["number"])
+    for it in gh_get(f"repos/{OWNER}/{repo}/issues?state=open&per_page=50", token):
+        if it["number"] not in seen and "pull_request" not in it:
+            out.append(issue_row(repo, it, token)); seen.add(it["number"])
+    for n in extra_numbers:
+        if n in seen:
+            continue
+        try:
+            it = gh_get(f"repos/{OWNER}/{repo}/issues/{n}", token)
+        except Exception:  # noqa: BLE001
+            continue
+        if it["state"] == "open":
+            out.append(issue_row(repo, it, token)); seen.add(n)
+    return out
+
+
+def _old_repo_items(repo, token):
+    out = []
+    for it in gh_get(f"repos/{OWNER}/{repo}/issues?state=open&per_page=50", token):
+        is_pr = "pull_request" in it
+        row = {"kind": "pr" if is_pr else "issue", "repo": repo, "number": it["number"], "title": it["title"],
+               "author": it["user"]["login"], "created_at": it["created_at"], "updated_at": it["updated_at"],
+               "url": it["html_url"], "labels": [l["name"] for l in it.get("labels", [])],
+               "comments": it.get("comments", 0)}
+        if is_pr:
+            try:
+                pr, cstate, shots, _ = pr_summary(repo, it["number"], token)
+                row.update(checks=cstate, screenshots=shots, draft=pr.get("draft"),
+                           mergeable=pr.get("mergeable"), mergeable_state=pr.get("mergeable_state"),
+                           branch=pr["head"]["ref"], block=merge_block_reason(pr, cstate))
+            except Exception as e:  # noqa: BLE001
+                row.update(checks="?", error=str(e))
+        out.append(row)
+    return out
+
+
+def rewrite_html(html, repo):
+    """Send private repo images through our local proxy (the browser can't log in to GitHub)."""
+    import re
+    if not html:
+        return html
+
+    def img(m):
+        r, rest = m.group(1), m.group(2)
+        if r not in REPOS:
+            return m.group(0)
+        from urllib.parse import quote
+        return f'src="/api/img?repo={quote(r)}&p={quote(rest)}"'
+    return re.sub(r'src="https://github\.com/' + OWNER + r'/([^/"]+)/(?:blob|raw)/([^"?]+)(?:\?raw=true)?"', img, html)
+
+
+def detail(kind, repo, ident):
+    token = token_cached()
+    if not token:
+        return {"error": f"gh is not logged in as {OWNER}"}
+    if repo not in REPOS:
+        return {"error": "unknown repo"}
+    full = "application/vnd.github.full+json"
+    if kind in ("pr", "issue"):
+        n = int(ident)
+        issue = gh_get(f"repos/{OWNER}/{repo}/issues/{n}", token, full)
+        comments = gh_get(f"repos/{OWNER}/{repo}/issues/{n}/comments?per_page=100", token, full)
+        d = {"kind": "pr" if "pull_request" in issue else "issue", "repo": repo, "number": n,
+             "title": issue["title"], "state": issue["state"], "author": issue["user"]["login"],
+             "created_at": issue["created_at"], "url": issue["html_url"],
+             "labels": [l["name"] for l in issue.get("labels", [])],
+             "body_html": rewrite_html(issue.get("body_html"), repo),
+             "comments": [{"author": c["user"]["login"], "created_at": c["created_at"], "url": c["html_url"],
+                           "body_html": rewrite_html(c.get("body_html"), repo)} for c in comments]}
+        if d["kind"] == "pr":
+            pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
+            cstate, checks = checks_summary(repo, pr["head"]["sha"], token)
+            files = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}/files?per_page=100", token)
+            d.update(merged=pr.get("merged"), draft=pr.get("draft"), mergeable=pr.get("mergeable"),
+                     mergeable_state=pr.get("mergeable_state"), branch=pr["head"]["ref"],
+                     base=pr["base"]["ref"], additions=pr.get("additions"), deletions=pr.get("deletions"),
+                     changed_files=pr.get("changed_files"), checks_state=cstate, checks=checks,
+                     block=merge_block_reason(pr, cstate),
+                     files=[{"name": f["filename"], "status": f["status"], "additions": f["additions"],
+                             "deletions": f["deletions"], "patch": f.get("patch"),
+                             "binary": f.get("patch") is None} for f in files],
+                     lapi_rule=(repo == "Lapi"))
+        return d
+    if kind == "run":
+        rid = int(ident)
+        r = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{rid}", token)
+        jobs = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{rid}/jobs?per_page=20", token).get("jobs", [])
+        d = {"kind": "run", "repo": repo, "id": rid, "title": r.get("display_title"), "workflow": r["name"],
+             "event": r["event"], "status": r["status"], "conclusion": r["conclusion"], "url": r["html_url"],
+             "created_at": r["created_at"], "started_at": r.get("run_started_at"), "updated_at": r["updated_at"],
+             "jobs": [{"id": j["id"], "name": j["name"], "status": j["status"], "conclusion": j["conclusion"],
+                       "runner": j.get("runner_name"), "started_at": j.get("started_at"),
+                       "completed_at": j.get("completed_at"), "url": j["html_url"],
+                       "steps": [{"name": s["name"], "status": s["status"], "conclusion": s["conclusion"],
+                                  "started_at": s.get("started_at"), "completed_at": s.get("completed_at")}
+                                 for s in j.get("steps", [])]} for j in jobs]}
+        # log: live from the PC runner while running, else GitHub's stored log for the first job
+        live = next((j for j in d["jobs"] if j["status"] == "in_progress" and j["runner"]), None)
+        if live and live["runner"].startswith("mani-pc-"):
+            lg = runner_log(live["runner"])
+            d["log"] = {"source": "live", "runner": live["runner"], "lines": lg.get("lines", [])}
+        else:
+            done = next((j for j in d["jobs"] if j["status"] == "completed"), None)
+            lines = []
+            if done:
+                key = ("joblog", done["id"])
+                if key not in job_cache:
+                    try:
+                        job_cache[key] = gh_job_log(repo, done["id"], token).splitlines()[-600:]
+                    except Exception:  # noqa: BLE001
+                        job_cache[key] = []
+                lines = job_cache[key]
+            d["log"] = {"source": "stored" if lines else "none", "lines": lines}
+        return d
+    return {"error": "unknown kind"}
+
+
+def proxy_image(repo, path_):
+    """Fetch a file from a private repo (raw) for an <img>. Only the 4 known repos, only images."""
+    if repo not in REPOS or ".." in path_ or not path_.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+        return None, None
+    token = token_cached()
+    from urllib.parse import quote
+    req = urllib.request.Request(f"https://raw.githubusercontent.com/{OWNER}/{repo}/{quote(path_)}",
+                                 headers={"Authorization": "Bearer " + token, "User-Agent": "local-runners-dashboard"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            ctype = "image/png" if path_.lower().endswith(".png") else r.headers.get("Content-Type", "image/jpeg")
+            return r.read(), ctype
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def act(body):
+    """Merge / close / comment. Only from the dashboard page, only after Mani confirmed in the page."""
+    token = token_cached()
+    repo, n, action = body.get("repo"), body.get("number"), body.get("action")
+    if action in ("publish", "promote"):
+        return dispatch_release(body, token)
+    if action == "create_issue":
+        title = (body.get("title") or "").strip()
+        kind = body.get("kind") if body.get("kind") in ("Fix", "New feature", "Change") else "Change"
+        text = (body.get("text") or "").strip()
+        if repo not in REPOS or len(title) < 4:
+            return 400, {"message": "Pick an app and write a title of at least 4 characters."}
+        issue_body = f"**Type:** {kind}\n\n{text}\n\n_Created from the Workshop dashboard._"
+        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues", token, {"title": title[:200], "body": issue_body})
+        if code != 201:
+            return code, {"message": "Could not create the task: " + str(res.get("message"))}
+        watch_new_issue(repo, res["number"], res["title"], res["created_at"])
+        return 201, {"message": f"Task created: {repo} #{res['number']}", "url": res["html_url"], "number": res["number"]}
+    if repo not in REPOS or not isinstance(n, int):
+        return 400, {"message": "bad request"}
+    if action == "comment":
+        text = (body.get("text") or "").strip()
+        if not text:
+            return 400, {"message": "Comment is empty."}
+        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/comments", token, {"body": text})
+        return code, {"message": "Comment posted." if code == 201 else res.get("message"), "url": res.get("html_url")}
+    if action == "start_claude":
+        issue = gh_get(f"repos/{OWNER}/{repo}/issues/{n}", token)
+        if any(l["name"] == "claude" for l in issue.get("labels", [])):
+            # adding a label that is already there fires no event: take it off first
+            gh_send("DELETE", f"repos/{OWNER}/{repo}/issues/{n}/labels/claude", token)
+        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/labels", token, {"labels": ["claude"]})
+        return code, {"message": "Asked Claude to start (added the claude label)." if code == 200 else res.get("message")}
+    if action == "close":
+        code, res = gh_send("PATCH", f"repos/{OWNER}/{repo}/issues/{n}", token, {"state": "closed"})
+        return code, {"message": "Closed." if code == 200 else res.get("message")}
+    if action == "merge":
+        pr = gh_get(f"repos/{OWNER}/{repo}/pulls/{n}", token)
+        cstate, _ = checks_summary(repo, pr["head"]["sha"], token)
+        reason = merge_block_reason(pr, cstate)
+        if reason:
+            return 409, {"message": "Not merged: " + reason}
+        code, res = gh_send("PUT", f"repos/{OWNER}/{repo}/pulls/{n}/merge", token,
+                            {"merge_method": "squash", "sha": pr["head"]["sha"]})
+        if code != 200:
+            return code, {"message": "Merge failed: " + str(res.get("message"))}
+        msg = "Merged (squash)."
+        if pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == f"{OWNER}/{repo}":
+            from urllib.parse import quote
+            dc, dres = gh_send("DELETE", f"repos/{OWNER}/{repo}/git/refs/heads/{quote(pr['head']['ref'])}", token)
+            msg += " Branch deleted." if dc == 204 else f" Branch not deleted: {dres.get('message')}"
+        return 200, {"message": msg}
+    return 400, {"message": "unknown action"}
+
+
+# ---------------------------------------------------------------- orchestration (live task stages)
+STAGES = ["Received", "Queued", "On runner", "Working", "Publishing", "Done"]
+
+
+def claude_activity(lines):
+    """What Claude is doing right now, guessed from the newest lines of the live log."""
+    import re
+    for line in reversed(lines[-150:]):
+        m = re.search(r'"name":\s*"([A-Za-z_]+)"', line)
+        low = line.lower()
+        if m:
+            tool = m.group(1)
+            if tool in ("Edit", "MultiEdit", "Write", "NotebookEdit"):
+                return "editing code"
+            if tool in ("Read", "Grep", "Glob", "LS"):
+                return "reading code"
+            if tool == "TodoWrite":
+                return "planning"
+            if "comment" in tool.lower():
+                return "updating its GitHub comment"
+        if '"command"' in low:
+            if re.search(r"screenshot|playwright|chrom", low):
+                return "taking screenshots"
+            if re.search(r"npm (run )?(build|test)|pytest|vitest|jest|flutter test", low):
+                return "building / testing"
+            if "gh pr create" in low:
+                return "opening a pull request"
+            if re.search(r"git (commit|push)", low):
+                return "committing changes"
+            return "running commands"
+        if '"type": "text"' in low or '"type":"text"' in low:
+            return "thinking / writing"
+    return "thinking"
+
+
+def task_stage(run_, live_lines=None):
+    """Map a workflow run to (stage index, label, detail, failed)."""
+    st = run_["status"]
+    if st != "completed" and st != "in_progress":
+        return 1, "Queued", "waiting for a free runner on the PC", False
+    job = next((j for j in run_["jobs"] if j["status"] == "in_progress"), None) or (run_["jobs"][0] if run_["jobs"] else None)
+    is_claude = "claude" in run_["workflow"].lower()
+    wf = run_["workflow"].lower()
+    if st == "in_progress" and ("play store" in wf or "release" in wf or "promote" in wf) and job and job.get("runner"):
+        step = next((s for s in job.get("steps", []) if s["status"] == "in_progress"), None)
+        label = "Promoting release" if "promote" in wf else "Building release"
+        return 3, label, f"{job['runner']}: {(step or {}).get('name', 'starting')}", False
+    if st == "completed":
+        if run_["conclusion"] == "success":
+            return 5, "Done", "finished", False
+        if run_["conclusion"] == "skipped":
+            return 5, "Skipped", "nothing to do for this event", False
+        failed_step = next((s["name"] for j in run_["jobs"] for s in j.get("steps", []) if s["conclusion"] == "failure"), "")
+        return 5, "Failed", failed_step or (run_["conclusion"] or "failed"), True
+    if not job or not job.get("runner"):
+        return 1, "Queued", "waiting for a free runner on the PC", False
+    step = next((s for s in job.get("steps", []) if s["status"] == "in_progress"), None)
+    name = (step or {}).get("name", "")
+    low = name.lower()
+    if not step or any(k in low for k in ("set up job", "check out", "checkout", "setup-node", "note the start",
+                                           "look up", "free the preview")):
+        return 2, "On runner", f"{job['runner']}: {name or 'setting up'}", False
+    if "claude" in low:
+        return 3, "Claude working", claude_activity(live_lines or []), False
+    if "screenshot" in low or "build and serve" in low:
+        return 3, "Taking screenshots", name, False
+    if low.startswith("post") or "commit" in low or "comment" in low or "upload" in low:
+        return 4, "Publishing", name, False
+    return 3, "Working", name, False
+
+
+REL_STAGES = ["Setup", "Web build", "Signed AAB", "Bundle check", "Upload to Play", "Tester link", "Done"]
+
+
+def is_release_wf(name):
+    n = (name or "").lower()
+    return "play store" in n or "play-release" in n or "play release" in n or "promote" in n
+
+
+def release_stage(jobs, status, conclusion):
+    """Map the real job steps of a Play release onto REL_STAGES. Returns (index, step name, failed)."""
+    def bucket(step):
+        s = step.lower()
+        if "web app" in s or "sync it into android" in s:
+            return 1
+        if "signed aab" in s or "bundletool" in s:
+            return 2
+        if "check the bundle" in s:
+            return 3
+        if "upload to google play" in s or "release notes" in s or "promote" in s:
+            return 4
+        if "tester link" in s or "comment the link" in s:
+            return 5
+        return 0
+    steps = [st for j in jobs for st in j.get("steps", [])]
+    failed = next((st for st in steps if st.get("conclusion") == "failure"), None)
+    if failed:
+        return bucket(failed["name"]), failed["name"], True
+    if status == "completed":
+        return 6, "Done", False
+    cur = next((st for st in steps if st.get("status") == "in_progress"), None)
+    if cur:
+        return bucket(cur["name"]), cur["name"], False
+    done = [st for st in steps if st.get("status") == "completed" and not st["name"].lower().startswith(("post ", "complete", "remove the signing"))]
+    return (bucket(done[-1]["name"]) if done else 0), (done[-1]["name"] if done else "waiting for a worker"), False
+
+
+PROBE_SCRIPT = r'''
+for p in $(pgrep -x Runner.Worker); do
+  d=$(readlink /proc/$p/exe 2>/dev/null)
+  d=${d#*/actions-runners/}; d=${d%%/*}
+  [ -n "$d" ] && echo "BUSY $d"
+done
+for p in $(pgrep -if 'claude'); do
+  c=$(readlink /proc/$p/cwd 2>/dev/null)
+  case "$c" in */actions-runners/*/_work*) d=${c#*/actions-runners/}; echo "CLAUDE ${d%%/*}";; esac
+done
+for p in $(pgrep -if 'chrom|playwright'); do
+  c=$(readlink /proc/$p/cwd 2>/dev/null)
+  case "$c" in */actions-runners/*/_work*) d=${c#*/actions-runners/}; echo "BROWSER ${d%%/*}";; esac
+done
+'''
+
+
+def probe_pc():
+    """Real-time look inside WSL: which runners run a job right now, and on which Claude / a browser runs."""
+    res = {"busy": set(), "claude": set(), "browser": set()}
+    if not wsl_running():
+        return res, False
+    code, out = run(["wsl.exe", "-d", DISTRO, "--exec", "bash", "-c", PROBE_SCRIPT], timeout=15)
+    for line in out.splitlines():
+        parts = line.strip().split(" ", 1)
+        if len(parts) == 2 and parts[0] in ("BUSY", "CLAUDE", "BROWSER"):
+            res[{"BUSY": "busy", "CLAUDE": "claude", "BROWSER": "browser"}[parts[0]]].add("mani-pc-" + parts[1])
+    return res, True
+
+
+def flows():
+    with state_lock:
+        snap = state["snapshot"]
+    if not snap:
+        return {"tasks": [], "runners": []}
+    token = token_cached()
+    probe_f = pool.submit(probe_pc)
+
+    # fresh list of runs from GitHub every call (ETag answers are free), so new/queued tasks show within ~2 s
+    def latest(repo):
+        try:
+            return repo, gh_get(f"repos/{OWNER}/{repo}/actions/runs?per_page=10", token).get("workflow_runs", [])
+        except Exception:  # noqa: BLE001
+            return repo, []
+    fresh_runs = dict(pr_pool.map(latest, REPOS)) if token else {}
+    probe, wsl_up = probe_f.result()
+
+    titles = {}
+    for x in snap["runs"]:
+        if x.get("link"):
+            titles[(x["repo"], x["title"])] = x["link"]
+    issue_maps = {r: issue_cache.get(r, (0, {}))[1] for r in REPOS}
+
+    tasks = []
+    now_ = datetime.now(timezone.utc)
+    for repo, runs in fresh_runs.items():
+        for r in runs:
+            rel = is_release_wf(r["name"])
+            if r["status"] == "completed" and not (rel and (now_ - parse_time(r["updated_at"])).total_seconds() < 900):
+                continue
+            if rel:
+                # Play releases get their own lane, built from the real job steps
+                try:
+                    jobs = run_jobs(repo, r, token)
+                except Exception:  # noqa: BLE001
+                    jobs = []
+                runner = next((j["runner"] for j in jobs if j.get("runner")), None)
+                idx, step, failed = release_stage(jobs, r["status"], r["conclusion"])
+                info = release_info(repo, r, token) if r["status"] == "completed" else {}
+                started = parse_time(r.get("run_started_at") or r["created_at"])
+                end = parse_time(r["updated_at"]) if r["status"] == "completed" else now_
+                tasks.append({"lane": "release", "id": r["id"], "repo": repo, "workflow": r["name"],
+                              "title": (r.get("head_commit") or {}).get("message", "").split("\n")[0][:120] or r.get("display_title"),
+                              "commit": r["head_sha"][:7], "runner": runner, "status": r["status"], "conclusion": r["conclusion"],
+                              "rel_stage": idx, "step": step, "failed": failed, "label": "Promoting release" if "promote" in r["name"].lower() else "Building release",
+                              "detail": step, "claude": False, "claude_now": False, "stage": 3, "link": None,
+                              "created_at": r["created_at"], "running_s": int((end - started).total_seconds()), "url": r["html_url"],
+                              "version_code": info.get("version_code"), "version_name": info.get("version_name"),
+                              "track": info.get("track"), "tester_link": info.get("tester_link"), "trigger": r["event"],
+                              "closed_url": info.get("closed_url"), "store_url": info.get("store_url"), "review": info.get("review"),
+                              "error": info.get("error") or (info.get("failed_step") and "Failed at: " + info["failed_step"])})
+                continue
+            try:
+                jobs = run_jobs(repo, r, token)
+            except Exception:  # noqa: BLE001
+                jobs = []
+            runner = next((j["runner"] for j in jobs if j.get("runner")), None)
+            obj = {"workflow": r["name"], "status": r["status"], "conclusion": r["conclusion"], "jobs": jobs}
+            live_lines = runner_log(runner, 150).get("lines", []) if runner in probe["claude"] else None
+            idx, label, det, failed = task_stage(obj, live_lines)
+            # the PC is the ground truth for what is happening right now
+            if runner in probe["claude"]:
+                idx, label = 3, "Claude working"
+                det = claude_activity(live_lines or [])
+            elif runner in probe["browser"] and idx == 3:
+                label = "Taking screenshots"
+            link = None
+            if r.get("pull_requests"):
+                n = r["pull_requests"][0]["number"]
+                link = {"kind": "PR", "number": n, "url": f"https://github.com/{OWNER}/{repo}/pull/{n}"}
+            else:
+                link = titles.get((repo, r.get("display_title"))) or issue_maps[repo].get(r.get("display_title"))
+            started = parse_time(r.get("run_started_at") or r["created_at"])
+            who = (r.get("triggering_actor") or r.get("actor") or {}).get("login", "")
+            what = {"issue_comment": "comment", "issues": "issue opened/labelled", "pull_request": "PR update",
+                    "workflow_dispatch": "started by hand", "push": "push"}.get(r["event"], r["event"])
+            when_ = parse_time(r["created_at"]).astimezone().strftime("%H:%M")
+            trigger = f"{what} by {who} at {when_}" if who else f"{what} at {when_}"
+            tasks.append({"trigger": trigger, "event": r["event"],"id": r["id"], "repo": repo, "workflow": r["name"], "title": r.get("display_title"),
+                          "link": link, "runner": runner, "status": r["status"], "stage": idx, "label": label,
+                          "detail": det, "failed": failed, "claude": "claude" in r["name"].lower(),
+                          "claude_now": runner in probe["claude"], "created_at": r["created_at"],
+                          "running_s": int((datetime.now(timezone.utc) - started).total_seconds()), "url": r["html_url"]})
+    # a queued run for the same issue + workflow as a running one is waiting its turn (workflow concurrency)
+    for t in tasks:
+        if t["status"] != "in_progress" and not t["runner"]:
+            twin = next((o for o in tasks if o is not t and o["repo"] == t["repo"] and o["workflow"] == t["workflow"]
+                         and o["title"] == t["title"] and o["status"] == "in_progress"), None)
+            if twin:
+                t["detail"] = "waits for the run above to finish (one run per issue at a time)"
+                t["label"] = "Waiting its turn"
+
+    # runner and GitHub disagree? trust the runner and say GitHub is behind
+    for t in tasks:
+        if t.get("lane") != "release" and t["runner"] and t["status"] == "in_progress" and wsl_up and t["runner"] not in probe["busy"]:
+            t.update(stage=4, label="Finishing", detail="the PC finished this job; GitHub hasn't caught up yet",
+                     gh_delayed=True)
+    known = {t["runner"] for t in tasks if t["runner"]}
+    for name in sorted(probe["busy"] - known):
+        repo = next((x["repo"] for x in snap["runners"] if x["name"] == name), "?")
+        # GitHub still says "queued" but the PC already started it: it's that job, on this worker
+        waiting = next((t for t in tasks if t["repo"] == repo and not t["runner"] and t["status"] != "completed"), None)
+        if waiting:
+            waiting.update(runner=name, status="in_progress", gh_delayed=True,
+                           stage=3 if name in probe["claude"] else 2,
+                           label="Claude working" if name in probe["claude"] else "On runner",
+                           claude_now=name in probe["claude"],
+                           detail=(claude_activity(runner_log(name, 150).get("lines", [])) if name in probe["claude"]
+                                   else "the PC picked it up; GitHub hasn't updated yet"))
+            continue
+        tasks.append({"id": None, "repo": repo, "workflow": "Job", "title": "Job started on the PC", "link": None,
+                      "runner": name, "status": "in_progress",
+                      "stage": 3 if name in probe["claude"] else 2,
+                      "label": "Claude working" if name in probe["claude"] else "On runner",
+                      "detail": "GitHub hasn't reported which job this is yet", "failed": False,
+                      "claude": name in probe["claude"], "claude_now": name in probe["claude"],
+                      "created_at": datetime.now(timezone.utc).isoformat(), "running_s": None, "url": None,
+                      "gh_delayed": True})
+    # one rule for "Claude is working", used by every part of the picture:
+    # the worker really runs a job (PC) AND (a Claude process is there OR GitHub says the Claude step is running)
+    claude_on = set()
+    for t in tasks:
+        if t.get("lane") == "release":
+            continue
+        r_ = t.get("runner")
+        t["claude_now"] = bool(r_ and r_ in probe["busy"] and (r_ in probe["claude"] or t["label"] == "Claude working"))
+        if t["claude_now"]:
+            claude_on.add(r_)
+            t["label"] = "Claude working"
+        elif t["label"] == "Claude working":
+            t["label"] = "On runner" if r_ else "Queued"
+    # new tasks GitHub hasn't started yet (watchdog), unless a real job for them is already listed
+    for wt in watchdog_tasks():
+        if not any(t["repo"] == wt["repo"] and t["title"] == wt["title"] for t in tasks):
+            tasks.append(wt)
+    tasks.sort(key=lambda t: t["created_at"])
+    runners = [{"name": x["name"], "repo": x["repo"], "status": x["status"],
+                "busy": x["name"] in probe["busy"], "claude": x["name"] in claude_on,
+                "browser": x["name"] in probe["browser"]} for x in snap["runners"]]
+    return {"tasks": tasks, "stages": STAGES, "rel_stages": REL_STAGES, "runners": runners, "wsl_up": wsl_up,
+            "checked_at": datetime.now(timezone.utc).isoformat()}
+
+
+# ---------------------------------------------------------------- watchdog: new issues GitHub didn't start
+SETTINGS_FILE = os.path.join(HERE, "settings.json")
+WATCH_FILE = os.path.join(HERE, "watchdog.json")
+_watch_lock = threading.Lock()
+
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def save_json(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+
+
+def settings():
+    # auto_retry stays off until Mani switches it on: it lets the dashboard add the claude label by itself
+    return {"auto_retry": False, **load_json(SETTINGS_FILE, {})}
+
+
+def watch_new_issue(repo, number, title, created_at):
+    with _watch_lock:
+        w = load_json(WATCH_FILE, {})
+        w.setdefault(f"{repo}#{number}", {"repo": repo, "number": number, "title": title, "created_at": created_at,
+                                          "state": "received", "retried": False})
+        save_json(WATCH_FILE, w)
+
+
+def watchdog_scan():
+    """Every 30 s: find issues opened by the owner in the last hour and check that GitHub started work for them."""
+    token = token_cached()
+    if not token:
+        return
+    now = datetime.now(timezone.utc)
+    with _watch_lock:
+        w = load_json(WATCH_FILE, {})
+    # pick up issues opened on GitHub too (events are current even when the issue list lags)
+    for repo in REPOS:
+        try:
+            for ev in gh_get(f"repos/{OWNER}/{repo}/issues/events?per_page=50", token):
+                it = ev.get("issue") or {}
+                if ("pull_request" in it or not it.get("number") or it.get("user", {}).get("login") != OWNER
+                        or (now - parse_time(it["created_at"])).total_seconds() > 3600):
+                    continue
+                w.setdefault(f"{repo}#{it['number']}", {"repo": repo, "number": it["number"], "title": it["title"],
+                                                         "created_at": it["created_at"], "state": "received", "retried": False})
+        except Exception:  # noqa: BLE001
+            pass
+    for key, e in w.items():
+        if e["state"] in ("started", "done", "closed") or (now - parse_time(e["created_at"])).total_seconds() > 3 * 3600:
+            continue
+        repo, n = e["repo"], e["number"]
+        try:
+            issue = gh_get(f"repos/{OWNER}/{repo}/issues/{n}", token)
+            if issue["state"] != "open":
+                e["state"] = "closed"; continue
+            runs = gh_get(f"repos/{OWNER}/{repo}/actions/runs?per_page=30", token).get("workflow_runs", [])
+            started = any(r.get("display_title") == issue["title"] and r["name"] == "Claude auto-fix issues"
+                          and r.get("conclusion") != "skipped" for r in runs)
+            prs = gh_get(f"repos/{OWNER}/{repo}/pulls?state=all&head={OWNER}:claude/issue-{n}", token)
+            comments = gh_get(f"repos/{OWNER}/{repo}/issues/{n}/comments?per_page=30", token)
+            bot = any(c["user"]["login"] == "claude[bot]" for c in comments)
+            if started or prs or bot:
+                e["state"] = "started"; continue
+            age_s = (now - parse_time(e["created_at"])).total_seconds()
+            if age_s < 180:
+                e["state"] = "received"; continue
+            e["state"] = "not_started"
+            has_label = any(l["name"] == "claude" for l in issue.get("labels", []))
+            if settings()["auto_retry"] and not e["retried"] and not has_label:
+                code, _ = gh_send("POST", f"repos/{OWNER}/{repo}/issues/{n}/labels", token, {"labels": ["claude"]})
+                e["retried"] = code == 200
+                e["retried_at"] = now.isoformat()
+                if code == 200:
+                    e["state"] = "retrying"
+        except Exception as ex:  # noqa: BLE001
+            e["error"] = str(ex)
+    with _watch_lock:
+        save_json(WATCH_FILE, w)
+
+
+def watchdog_loop():
+    while True:
+        try:
+            watchdog_scan()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(30)
+
+
+def watchdog_tasks():
+    """Tasks for the Live view: issues waiting for GitHub to start them."""
+    w = load_json(WATCH_FILE, {})
+    out = []
+    for e in w.values():
+        if e["state"] not in ("received", "not_started", "retrying"):
+            continue
+        det = {"received": "GitHub received the task; waiting for it to start a job",
+               "not_started": "GitHub didn't start this after 3 minutes. Press Start Claude to retry"
+                              + (" (auto-retry is off)" if not settings()["auto_retry"] else ""),
+               "retrying": "GitHub didn't start this, so the dashboard added the claude label to retry"}[e["state"]]
+        out.append({"id": None, "issue": e["number"], "repo": e["repo"], "workflow": "New task", "title": e["title"],
+                    "link": {"kind": "Issue", "number": e["number"],
+                             "url": f"https://github.com/{OWNER}/{e['repo']}/issues/{e['number']}"},
+                    "runner": None, "status": "received", "stage": 0,
+                    "label": {"received": "Received", "not_started": "Not started", "retrying": "Retrying"}[e["state"]],
+                    "detail": det, "failed": e["state"] == "not_started", "claude": True, "claude_now": False,
+                    "created_at": e["created_at"], "running_s": int((datetime.now(timezone.utc) - parse_time(e["created_at"])).total_seconds()),
+                    "url": None, "watch": e["state"], "trigger": "new task"})
+    return out
+
+
+# ---------------------------------------------------------------- Play Store releases
+_release_info = {}  # run id -> {"version_code", "tester_link"} parsed once from a finished run's log
+
+
+RELEASE_REPOS = ["little-kitchen", "muddy-paws-spa", "Book", "Lapi"]   # always show a Releases card (with Publish)
+_pending_pr = {}   # repo -> (checked_at, PR number that adds play-release.yml, or None)
+
+
+def pending_release_pr(repo, token):
+    """The open PR that adds play-release.yml, so the card can say which PR to merge (cached 5 min)."""
+    cached = _pending_pr.get(repo)
+    if cached and time.time() - cached[0] < 300:
+        return cached[1]
+    found = None
+    try:
+        for p in gh_get(f"repos/{OWNER}/{repo}/pulls?state=open&per_page=50", token):
+            files = gh_get(f"repos/{OWNER}/{repo}/pulls/{p['number']}/files?per_page=100", token)
+            if any(f["filename"].endswith(".github/workflows/play-release.yml") for f in files):
+                found = p["number"]
+                break
+    except Exception:  # noqa: BLE001
+        pass
+    _pending_pr[repo] = (time.time(), found)
+    return found
+
+
+def on_main(repo, path, token):
+    try:
+        gh_get(f"repos/{OWNER}/{repo}/contents/{path}?ref=main", token)
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False
+        raise
+
+
+def release_summary(repo, token):
+    """Latest run of play-release.yml (and play-promote.yml) for a repo, plus whether Publish is allowed right now."""
+    import re
+    has_rel = on_main(repo, ".github/workflows/play-release.yml", token)
+    if not has_rel and repo not in RELEASE_REPOS:
+        return None
+    has_promote = on_main(repo, ".github/workflows/play-promote.yml", token)
+    main = gh_get(f"repos/{OWNER}/{repo}/commits/main", token)
+    out = {"repo": repo, "workflow": "Play Store release", "on_main": has_rel, "has_promote": has_promote, "run": None,
+           "main_sha": main["sha"], "main_title": (main["commit"]["message"] or "").split("\n")[0][:120],
+           "last_success": None, "in_progress": False}
+    if not has_rel:
+        prn = pending_release_pr(repo, token)
+        out["pending_pr"] = prn
+        out["block"] = f"Workflow not on main yet (merge PR #{prn})" if prn else "Workflow not on main yet"
+        return out
+    runs = gh_get(f"repos/{OWNER}/{repo}/actions/workflows/play-release.yml/runs?per_page=10", token).get("workflow_runs", [])
+    out["in_progress"] = any(x["status"] != "completed" for x in runs)
+    for x in runs:
+        if x["status"] == "completed" and x["conclusion"] == "success":
+            info = release_info(repo, x, token)
+            out["last_success"] = {**info, "id": x["id"], "commit": info.get("commit") or x["head_sha"]}
+            break
+    if out["in_progress"]:
+        out["block"] = "A release is building right now"
+    elif out["last_success"] and out["last_success"]["commit"] and main["sha"].startswith(out["last_success"]["commit"][:7]):
+        ls = out["last_success"]
+        out["block"] = f"Already published: versionCode {ls.get('version_code') or '?'} (commit {ls['commit'][:7]})"
+    else:
+        out["block"] = None
+    if not runs:
+        return out
+    r = runs[0]
+    info = release_info(repo, r, token) if r["status"] == "completed" else {"version_code": None, "tester_link": None}
+    out["run"] = {"id": r["id"], "status": r["status"], "conclusion": r["conclusion"], "url": r["html_url"],
+                  "created_at": r["created_at"], "updated_at": r["updated_at"],
+                  "head": (r.get("head_commit") or {}).get("message", "").split("\n")[0][:120], **info}
+    return out
+
+
+def mask_secrets(text):
+    """Hide anything that looks like a key, token or password in a log line before it reaches the page."""
+    import re
+    t = re.sub(r"-----BEGIN [A-Z ]+-----.*", "••••", text)
+    t = re.sub(r"\b(gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_.-]+|sk-[A-Za-z0-9_-]{16,})", "••••", t)
+    t = re.sub(r"(?i)\b(password|passwd|secret|token|api[_-]?key|private[_-]?key|authorization|bearer)\b(\s*[:=]\s*|\s+)(?![A-Z_]{3,}\b)\S+", r"\1\2••••", t)
+    t = re.sub(r"\b[A-Za-z0-9+/=_-]{32,}\b", lambda m: m.group(0) if re.fullmatch(r"[A-Z0-9_]+", m.group(0)) else "••••", t)
+    return t
+
+
+def first_error_line(txt):
+    """First meaningful ::error:: line of a run log (GitHub prints them as ##[error]), secrets masked."""
+    import re
+    for line in txt.splitlines():
+        m = re.search(r"##\[error\](.*)", line)
+        if not m:
+            continue
+        msg = m.group(1).strip()
+        if not msg or re.match(r"Process completed with exit code \d+\.?$", msg):
+            continue
+        return mask_secrets(msg)[:240]
+    return None
+
+
+def release_info(repo, r, token):
+    """versionCode / versionName / track / tester_url / commit printed by the release workflow (parsed once per run)."""
+    import re
+    if r["id"] not in _release_info:
+        info = {"version_code": None, "tester_link": None}
+        if True:
+            try:
+                jobs = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{r['id']}/jobs", token).get("jobs", [])
+                txt = "\n".join(gh_job_log(repo, j["id"], token) for j in jobs[:2])
+                def key(k, pat=r"(\S+)"):
+                    # the workflow prints plain lines like "versionCode=1003"; skip the echo of the command itself
+                    vals = [v for v in re.findall(r"(?:^|\s)" + k + r"=" + pat, txt, re.M) if "$" not in v and "{" not in v]
+                    return vals[-1].strip().strip('"\'') if vals else None
+                vc = key("versionCode", r"(\d{1,9})")
+                if not vc:
+                    old = re.findall(r"version_?code\D{0,12}(\d{1,9})", txt, re.I)
+                    vc = old[-1] if old else None
+                link = key("tester_url", r"(https://\S+)")
+                if not link:
+                    old = re.findall(r"https://play\.google\.com/apps/(?:internaltest|testing)/[\w./?=&-]+", txt)
+                    link = old[-1] if old else None
+                _release_info[r["id"]] = {"version_code": vc, "tester_link": link,
+                                          "version_name": key("versionName"), "track": key("track", r"([A-Za-z_-]+)"),
+                                          "commit": key("commit", r"([0-9a-f]{7,40})"),
+                                          "closed_url": key("closed_url", r"(https://\S+)"),
+                                          "store_url": key("store_url", r"(https://\S+)"),
+                                          "review": key("review", r"(sent|saved-not-sent)"),
+                                          "error": first_error_line(txt) if r.get("conclusion") not in (None, "success") else None,
+                                          "failed_step": next((st["name"] for j in jobs for st in j.get("steps", [])
+                                                               if st.get("conclusion") == "failure"), None)}
+            except Exception:  # noqa: BLE001
+                return info   # a failed download is not cached: the next refresh tries again
+    return _release_info[r["id"]]
+
+
+def dispatch_release(body, token):
+    """Publish (play-release.yml) or promote (play-promote.yml). Only called after Mani confirmed in the page."""
+    repo, action = body.get("repo"), body.get("action")
+    if repo not in REPOS:
+        return 400, {"message": "unknown app"}
+    if action == "publish":
+        track = body.get("track")
+        if track not in ("internal", "alpha"):
+            return 400, {"message": "Pick Internal or Alpha."}
+        rs = release_summary(repo, token)
+        if not rs or not rs.get("on_main"):
+            return 409, {"message": (rs or {}).get("block") or "Workflow not on main yet."}
+        if rs.get("block"):
+            return 409, {"message": rs["block"]}
+        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/actions/workflows/play-release.yml/dispatches", token,
+                            {"ref": "main", "inputs": {"track": track}})
+        if code == 404:
+            return 409, {"message": "Workflow not on main yet."}
+        return (200, {"message": f"Publishing {repo} to {track}. Watch it build on the Live page."}) if code == 204 \
+            else (code, {"message": "GitHub refused: " + str(res.get("message"))})
+    if action == "promote":
+        frm, to, vc = body.get("from"), body.get("to"), str(body.get("version_code") or "")
+        if frm not in ("internal", "alpha") or to not in ("alpha", "production") or frm == to:
+            return 400, {"message": "Pick where to promote from and to."}
+        if to == "production" and body.get("confirm_name") != repo:
+            return 400, {"message": f"Type {repo} to confirm a production release."}
+        if not on_main(repo, ".github/workflows/play-promote.yml", token):
+            return 409, {"message": "Promote workflow not on main yet."}
+        inputs = {"from": frm, "to": to}
+        if vc.isdigit():
+            inputs["version_code"] = vc
+        code, res = gh_send("POST", f"repos/{OWNER}/{repo}/actions/workflows/play-promote.yml/dispatches", token,
+                            {"ref": "main", "inputs": inputs})
+        return (200, {"message": f"Promoting {repo} from {frm} to {to}."}) if code == 204 \
+            else (code, {"message": "GitHub refused: " + str(res.get("message"))})
+    return 400, {"message": "unknown action"}
+
+
+# ---------------------------------------------------------------- Claude session details (from the job log)
+def _tool_summary(name, inp):
+    inp = inp or {}
+    for k in ("file_path", "path", "notebook_path"):
+        if inp.get(k):
+            p = str(inp[k]); return p.split("/_work/")[-1].split("/", 2)[-1] if "/_work/" in p else p
+    if name == "Bash":
+        return (inp.get("description") + ": " if inp.get("description") else "") + str(inp.get("command", ""))[:160]
+    if name in ("Grep", "Glob"):
+        return str(inp.get("pattern", ""))[:120]
+    if name == "TodoWrite":
+        todos = inp.get("todos") or []
+        return f"{sum(1 for t in todos if t.get('status') == 'completed')}/{len(todos)} done"
+    if name == "WebFetch":
+        return str(inp.get("url", ""))[:120]
+    return ", ".join(f"{k}={str(v)[:40]}" for k, v in list(inp.items())[:2])
+
+
+def parse_claude_session(lines):
+    """Rebuild a Claude Code session from show_full_output (pretty-printed stream-json) log lines."""
+    import re
+    ts_re = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ?(.*)$")
+    objs, cur, cur_ts = [], None, None
+    max_turns = None
+    for raw in lines:
+        m = ts_re.match(raw)
+        ts, body = (m.group(1) + "Z", m.group(2)) if m else (None, raw)
+        mt = re.search(r"--max-turns[ =](\d+)", body)
+        if mt:
+            max_turns = int(mt.group(1))
+        if cur is None:
+            if body == "{":
+                cur, cur_ts = [body], ts
+        else:
+            cur.append(body)
+            if body == "}":
+                try:
+                    o = json.loads("\n".join(cur)); o["_ts"] = cur_ts; objs.append(o)
+                except Exception:  # noqa: BLE001
+                    pass
+                cur = None
+    s = {"found": bool(objs), "model": None, "session_id": None, "started_at": None, "timeline": [], "messages": [],
+         "files": [], "turns": 0, "max_turns": max_turns, "result": None, "todos": None}
+    pending = {}
+    for o in objs:
+        t = o.get("type")
+        if t == "system" and o.get("subtype") == "init":
+            s["model"] = o.get("model") or s["model"]; s["session_id"] = o.get("session_id"); s["started_at"] = s["started_at"] or o["_ts"]
+        elif t == "assistant":
+            s["turns"] += 1
+            msg = o.get("message") or {}
+            s["model"] = msg.get("model") or s["model"]
+            for c in msg.get("content") or []:
+                if c.get("type") == "text" and c.get("text", "").strip():
+                    s["messages"].append({"at": o["_ts"], "text": c["text"].strip()[:4000]})
+                    s["timeline"].append({"at": o["_ts"], "kind": "text", "label": "Wrote", "detail": c["text"].strip()[:160]})
+                elif c.get("type") == "thinking":
+                    s["timeline"].append({"at": o["_ts"], "kind": "think", "label": "Thinking", "detail": ""})
+                elif c.get("type") == "tool_use":
+                    name, inp = c.get("name", "?"), c.get("input") or {}
+                    item = {"at": o["_ts"], "kind": "tool", "label": name, "detail": _tool_summary(name, inp), "status": "running"}
+                    if name in ("Edit", "MultiEdit", "Write", "NotebookEdit"):
+                        f = _tool_summary(name, inp)
+                        if f and f not in s["files"]:
+                            s["files"].append(f)
+                    if name == "TodoWrite":
+                        s["todos"] = [{"text": x.get("content") or x.get("activeForm"), "status": x.get("status")} for x in inp.get("todos") or []]
+                    pending[c.get("id")] = item
+                    s["timeline"].append(item)
+        elif t == "user":
+            for c in (o.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") in pending:
+                    pending[c["tool_use_id"]]["status"] = "error" if c.get("is_error") else "done"
+        elif t == "result":
+            usage = o.get("usage") or {}
+            s["result"] = {"text": (o.get("result") or "")[:6000], "turns": o.get("num_turns"), "duration_ms": o.get("duration_ms"),
+                           "cost_usd": o.get("total_cost_usd"), "is_error": o.get("is_error"), "subtype": o.get("subtype"),
+                           "input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
+                           "cache_read": usage.get("cache_read_input_tokens"),
+                           "models": {k: {"in": v.get("inputTokens"), "out": v.get("outputTokens"), "cost": v.get("costUSD")}
+                                      for k, v in (o.get("modelUsage") or o.get("model_usage_since_last_result") or {}).items()}}
+    s["timeline"] = s["timeline"][-300:]
+    s["messages"] = s["messages"][-12:]
+    return s
+
+
+def claude_session(repo, run_id):
+    token = token_cached()
+    if repo not in REPOS:
+        return {"error": "unknown repo"}
+    r = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{int(run_id)}", token)
+    jobs = gh_get(f"repos/{OWNER}/{repo}/actions/runs/{int(run_id)}/jobs?per_page=20", token).get("jobs", [])
+    job = next((j for j in jobs if j["status"] == "in_progress"), None) or (jobs[0] if jobs else None)
+    base = {"repo": repo, "run_id": int(run_id), "workflow": r["name"], "title": r.get("display_title"), "status": r["status"],
+            "conclusion": r["conclusion"], "url": r["html_url"], "runner": job and job.get("runner_name"),
+            "job_started_at": job and job.get("started_at"), "job_completed_at": job and job.get("completed_at"),
+            "step": next((st["name"] for st in (job or {}).get("steps", []) if st["status"] == "in_progress"), None)}
+    link = None
+    for x in (state["snapshot"] or {}).get("runs", []):
+        if x.get("id") == int(run_id):
+            link = x.get("link")
+    base["link"] = link
+    if not job:
+        return {**base, "source": "none", "session": parse_claude_session([])}
+    if job["status"] == "in_progress" and (job.get("runner_name") or "").startswith("mani-pc-"):
+        lines = runner_log(job["runner_name"], 60000).get("lines", [])
+        return {**base, "source": "live", "session": parse_claude_session(lines)}
+    if job["status"] == "completed":
+        key = ("joblog-full", job["id"])
+        if key not in job_cache:
+            try:
+                job_cache[key] = gh_job_log(repo, job["id"], token).splitlines()
+            except Exception:  # noqa: BLE001
+                job_cache[key] = []
+        sess = parse_claude_session(job_cache[key])
+        if not sess["files"] and link:
+            # Claude often edits with shell commands; take the file list from its pull request instead
+            try:
+                if link.get("kind") == "PR":
+                    prn = link["number"]
+                else:
+                    prs = gh_get(f"repos/{OWNER}/{repo}/pulls?state=all&head={OWNER}:claude/issue-{link['number']}", token)
+                    prn = prs[0]["number"] if prs else None
+                if prn:
+                    files = gh_get(f"repos/{OWNER}/{repo}/pulls/{prn}/files?per_page=100", token)
+                    sess["files"] = [f["filename"] for f in files if "pr-screenshots" not in f["filename"]][:40]
+                    sess["files_from_pr"] = prn
+            except Exception:  # noqa: BLE001
+                pass
+        return {**base, "source": "stored", "session": sess}
+    return {**base, "source": "waiting", "session": parse_claude_session([])}
+
+
+# ---------------------------------------------------------------- dashboard versions (switchable, all on the same live data)
+VERSIONS_DIR = os.path.join(HERE, "versions")
+CURRENT_META = {"id": "current", "name": "Current", "date": None,
+                "desc": "Latest design: live lanes first, review list, compact KPI row, releases."}
+
+
+def list_versions():
+    out = [dict(CURRENT_META, date=datetime.fromtimestamp(os.path.getmtime(os.path.join(HERE, "index.html"))).strftime("%Y-%m-%d %H:%M"))]
+    if os.path.isdir(VERSIONS_DIR):
+        for name in sorted(os.listdir(VERSIONS_DIR), reverse=True):
+            meta = load_json(os.path.join(VERSIONS_DIR, name, "meta.json"), None)
+            if meta and os.path.exists(os.path.join(VERSIONS_DIR, name, "index.html")):
+                out.append(meta)
+    return out
+
+
+def version_file(vid):
+    if vid in (None, "", "current"):
+        return os.path.join(HERE, "index.html")
+    if not all(c.isalnum() or c in "-_" for c in vid):
+        return None
+    f = os.path.join(VERSIONS_DIR, vid, "index.html")
+    return f if os.path.exists(f) else None
+
+
+SWITCHER = r"""
+<div id="__vs" style="position:fixed;left:12px;bottom:12px;z-index:9999;font:13px 'Segoe UI',system-ui,sans-serif">
+  <button id="__vsBtn" title="Switch dashboard version" style="display:flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:999px;border:1px solid rgba(128,128,128,.4);background:rgba(255,255,255,.92);color:#172033;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.15);font:inherit;font-weight:600">&#x21C4; <span id="__vsName">Version</span></button>
+  <div id="__vsMenu" style="display:none;position:absolute;left:0;bottom:38px;width:320px;max-width:86vw;background:#fff;color:#172033;border:1px solid #cdd3e2;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.25);padding:6px"></div>
+</div>
+<script>
+(function () {
+  const btn = document.getElementById('__vsBtn'), menu = document.getElementById('__vsMenu');
+  if (matchMedia('(max-width: 700px)').matches) document.getElementById('__vs').style.bottom = '74px';
+  async function loadV() {
+    const d = await (await fetch('/api/versions', {cache: 'no-store'})).json();
+    const cur = d.versions.find(v => v.id === d.selected) || d.versions[0];
+    document.getElementById('__vsName').textContent = 'Version: ' + cur.name;
+    menu.innerHTML = '<div style="padding:6px 10px;font-weight:700">Dashboard version</div>' + d.versions.map(v =>
+      `<button data-v="${v.id}" style="display:block;width:100%;text-align:left;border:0;background:${v.id === d.selected ? '#E6EEFF' : 'transparent'};padding:8px 10px;border-radius:8px;cursor:pointer;color:inherit;font:inherit">
+        <b>${v.name}</b>${v.id === d.selected ? ' &#10003;' : ''}<span style="float:right;color:#5B6478;font-size:12px">${v.date || ''}</span>
+        <div style="color:#5B6478;font-size:12px;margin-top:2px">${v.desc || ''}</div></button>`).join('');
+  }
+  window.__openVersions = () => { menu.style.display = 'block'; loadV(); };
+  btn.onclick = (e) => { e.stopPropagation(); if (menu.style.display === 'block') menu.style.display = 'none'; else window.__openVersions(); };
+  document.addEventListener('click', (e) => { if (!e.target.closest('#__vs')) menu.style.display = 'none'; });
+  menu.onclick = async (e) => {
+    const b = e.target.closest('[data-v]'); if (!b) return;
+    await fetch('/api/ui-version', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'}, body: JSON.stringify({id: b.dataset.v})});
+    location.href = '/';
+  };
+  loadV();
+})();
+</script>
+"""
+
+
+def serve_version_html(vid):
+    f = version_file(vid)
+    if not f:
+        return None
+    with open(f, "rb") as fh:
+        html = fh.read().decode("utf-8")
+    i = html.rfind("</body>")
+    html = (html[:i] + SWITCHER + html[i:]) if i >= 0 else html + SWITCHER
+    return html.encode("utf-8")
+
+
+# ---------------------------------------------------------------- live log
+LOG_SCRIPT = r'''
+cd "/home/runner/actions-runners/$1/_diag" 2>/dev/null || { echo "##SOURCE none"; exit 0; }
+pages=$(ls -tr pages/*.log 2>/dev/null)
+if [ -n "$pages" ]; then
+  echo "##SOURCE live"
+  cat $pages | tail -n "$2"
+else
+  w=$(ls -t Worker_*.log 2>/dev/null | head -1)
+  echo "##SOURCE last"
+  echo "##FILE $w"
+  [ -n "$w" ] && grep -aE "Processing step|Finishing:|Step result|Job result|Job request|Starting step|Run job|conclusion|Result:" "$w" | sed -E 's/^\[([0-9-]+ [0-9:]+)Z? ([A-Z]+) [A-Za-z.]+\] /\1  /' | tail -n "$2"
+fi
+'''
+
+
+def runner_log(name, lines=400):
+    known = {r["name"] for r in (state["snapshot"] or {}).get("runners", [])}
+    if name not in known or not name.startswith("mani-pc-"):
+        return {"error": "unknown runner"}
+    if not wsl_running():
+        return {"source": "off", "lines": [], "note": "WSL is not running."}
+    folder = name[len("mani-pc-"):]
+    code, out = run(["wsl.exe", "-d", DISTRO, "--exec", "bash", "-c", LOG_SCRIPT, "log", folder, str(int(lines))],
+                    timeout=20)
+    src, file_, body = "none", None, []
+    for line in out.splitlines():
+        if line.startswith("##SOURCE "):
+            src = line.split(" ", 1)[1].strip()
+        elif line.startswith("##FILE "):
+            file_ = line.split(" ", 1)[1].strip()
+        else:
+            body.append(line.lstrip("﻿"))
+    return {"source": src, "file": file_, "lines": body}
+
+
+# ---------------------------------------------------------------- start / stop
+def ensure_runners():
+    """Start WSL hidden (once) and the runner services. Safe to call when already running."""
+    if not keepalive_pids():
+        subprocess.Popen(["wsl.exe", "-d", DISTRO, "--exec", "sleep", "infinity"],
+                         creationflags=NO_WINDOW | DETACHED, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(30):
+        if run(["wsl.exe", "-d", DISTRO, "--exec", "true"], timeout=15)[0] == 0:
+            break
+        time.sleep(2)
+    run(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "systemctl", "start", "actions.runner.*"], timeout=60)
+
+
+def stop_runners():
+    if wsl_running():
+        run(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "systemctl", "stop", "actions.runner.*"], timeout=90)
+    run(["wsl.exe", "--terminate", DISTRO], timeout=30)
+    for pid in keepalive_pids():
+        run(["taskkill", "/PID", str(pid), "/F"], timeout=10)
+
+
+def do_action(name):
+    with state_lock:
+        if state["action"]:
+            return False
+        state.update(action=name, action_started=time.time(),
+                     action_msg="Starting runners..." if name == "start" else "Stopping runners...")
+
+    def work():
+        try:
+            ensure_runners() if name == "start" else stop_runners()
+            # poll every 2 s until GitHub shows the expected state (max 2 min)
+            want = "online" if name == "start" else "offline"
+            for _ in range(60):
+                snap = build_snapshot()
+                with state_lock:
+                    state["snapshot"] = snap
+                rs = snap["runners"]
+                if rs and all(r["status"] == want for r in rs):
+                    break
+                with state_lock:
+                    state["action_msg"] = ("Waiting for GitHub to show runners online..." if name == "start"
+                                           else "Waiting for GitHub to show runners offline...")
+                time.sleep(2)
+        finally:
+            with state_lock:
+                state.update(action=None, action_msg="", action_started=None)
+            wake.set()
+
+    threading.Thread(target=work, daemon=True).start()
+    return True
+
+
+# ---------------------------------------------------------------- refresher
+def refresher():
+    cpu_percent()  # prime the CPU counter
+    while True:
+        started = time.time()
+        if not state["action"]:
+            try:
+                snap = build_snapshot()
+                with state_lock:
+                    state["snapshot"] = snap
+            except Exception as e:  # noqa: BLE001
+                with state_lock:
+                    if state["snapshot"]:
+                        state["snapshot"]["error"] = f"Refresh failed: {e}"
+        wake.wait(max(2, REFRESH_SECONDS - (time.time() - started)))  # one fresh snapshot every ~12 s
+        wake.clear()
+
+
+# ---------------------------------------------------------------- HTTP
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _ok_origin(self):
+        host = self.headers.get("Host", "")
+        return host in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+
+    def _send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if not self._ok_origin():
+            return self._send(403, {"error": "forbidden"})
+        if self.path in ("/", "/index.html") or self.path.startswith("/v/"):
+            vid = self.path[3:].strip("/") if self.path.startswith("/v/") else settings().get("ui_version", "current")
+            body = serve_version_html(vid) or serve_version_html("current")
+            return self._send(200, body, "text/html; charset=utf-8")
+        if self.path == "/api/versions":
+            sel = settings().get("ui_version", "current")
+            vs = list_versions()
+            if not any(v["id"] == sel for v in vs):
+                sel = "current"
+            return self._send(200, {"versions": vs, "selected": sel})
+        if self.path == "/api/status":
+            with state_lock:
+                body = {"snapshot": state["snapshot"], "action": state["action"],
+                        "action_msg": state["action_msg"],
+                        "action_s": int(time.time() - state["action_started"]) if state["action_started"] else None,
+                        "refresh_seconds": REFRESH_SECONDS, "version": SERVER_VERSION,
+                        "auto_retry": settings()["auto_retry"]}
+            return self._send(200, body)
+        if self.path == "/api/flows":
+            try:
+                return self._send(200, flows())
+            except Exception as e:  # noqa: BLE001
+                return self._send(200, {"tasks": [], "error": str(e)})
+        if self.path.startswith("/api/session?"):
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                return self._send(200, claude_session(q.get("repo", [""])[0], q.get("run", ["0"])[0]))
+            except Exception as e:  # noqa: BLE001
+                return self._send(200, {"error": f"Could not load the Claude session: {e}"})
+        if self.path.startswith("/api/detail?"):
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                return self._send(200, detail(q.get("kind", [""])[0], q.get("repo", [""])[0], q.get("id", ["0"])[0]))
+            except Exception as e:  # noqa: BLE001
+                return self._send(200, {"error": f"Could not load from GitHub: {e}"})
+        if self.path.startswith("/api/img?"):
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            data, ctype = proxy_image(q.get("repo", [""])[0], q.get("p", [""])[0])
+            if not data:
+                return self._send(404, {"error": "image not found"})
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "private, max-age=300")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if self.path.startswith("/api/log?"):
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            return self._send(200, runner_log(q.get("runner", [""])[0]))
+        return self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        # only same-origin requests from the dashboard page (blocks other websites)
+        if not self._ok_origin() or self.headers.get("X-Dashboard") != "1":
+            return self._send(403, {"error": "forbidden"})
+        if self.path == "/api/refresh":
+            wake.set(); return self._send(200, {"ok": True})
+        if self.path in ("/api/start", "/api/stop"):
+            ok = do_action(self.path.rsplit("/", 1)[1])
+            return self._send(200 if ok else 409, {"ok": ok})
+        if self.path == "/api/ui-version":
+            try:
+                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 2000)) or b"{}")
+            except Exception:  # noqa: BLE001
+                body = {}
+            vid = body.get("id") or "current"
+            if vid != "current" and not version_file(vid):
+                return self._send(400, {"message": "unknown version"})
+            st = load_json(SETTINGS_FILE, {})
+            st["ui_version"] = vid
+            save_json(SETTINGS_FILE, st)
+            return self._send(200, {"ok": True, "selected": vid})
+        if self.path == "/api/act":
+            # JSON only: a plain HTML form on another site cannot send this
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                return self._send(415, {"message": "JSON only"})
+            try:
+                length = min(int(self.headers.get("Content-Length", "0")), 100_000)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                code, res = act(body)
+            except Exception as e:  # noqa: BLE001
+                code, res = 500, {"message": f"Failed: {e}"}
+            wake.set()  # refresh the dashboard right away
+            return self._send(code, res)
+        if self.path == "/api/ensure":
+            if not keepalive_pids():
+                do_action("start")
+            return self._send(200, {"ok": True})
+        return self._send(404, {"error": "not found"})
+
+
+class ExclusiveServer(ThreadingHTTPServer):
+    """Refuse to share the port, so a second launch never starts a duplicate server."""
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self):
+        import socket
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def main():
+    try:
+        server = ExclusiveServer((HOST, PORT), Handler)
+    except OSError:
+        # already running: just make sure the runners are on, then exit
+        try:
+            req = urllib.request.Request(f"http://{HOST}:{PORT}/api/ensure", method="POST",
+                                         headers={"X-Dashboard": "1"})
+            urllib.request.urlopen(req, timeout=10).read()
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    if "--no-ensure" not in sys.argv and not keepalive_pids():
+        do_action("start")
+    threading.Thread(target=refresher, daemon=True).start()
+    threading.Thread(target=watchdog_loop, daemon=True).start()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

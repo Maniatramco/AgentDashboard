@@ -1,0 +1,6 @@
+{
+    "date":  "2026-12-03 12:07",
+    "name":  "Before release error lines",
+    "id":  "before-release-errors",
+    "desc":  "Current design before failed Play releases showed their error line."
+}

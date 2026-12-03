@@ -1,0 +1,49 @@
+name: Deploy to Oracle Cloud
+
+# Every merge (push) to main that changes the dashboard deploys it to the Always Free VM.
+# No secrets: the VM checks GitHub's signed OIDC token (this repo, main branch only).
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  SITE: https://130-210-33-235.sslip.io
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the Python files compile
+        run: python3 -m py_compile app/*.py
+
+      - name: Upload to the VM
+        run: |
+          tar -czf /tmp/app.tgz -C app .
+          OIDC=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=workshop-deploy" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          curl -fsS --retry 3 --retry-all-errors -X POST "$SITE/deploy" \
+            -H "Authorization: Bearer $OIDC" -H "Content-Type: application/gzip" \
+            --data-binary @/tmp/app.tgz
+          echo
+
+      - name: Check the site answers
+        run: |
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$SITE/login" || true)
+            if [ "$code" = "200" ]; then echo "Site is up ($SITE)"; exit 0; fi
+            sleep 3
+          done
+          echo "Site did not answer after the deploy"; exit 1

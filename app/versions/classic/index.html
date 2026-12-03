@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitHub Runners</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d232b; --muted: #677282; --line: #e3e6eb;
+    --green: #1a7f37; --green-bg: #dafbe1; --red: #c62828; --red-bg: #ffebe9;
+    --blue: #0b63ce; --blue-bg: #ddf0ff; --amber: #9a6700; --amber-bg: #fff4ce;
+    --gray-bg: #eef0f3; --bar: #0b63ce; --shadow: 0 1px 2px rgba(0,0,0,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1116; --card: #161b22; --text: #e6edf3; --muted: #8d96a0; --line: #2a313b;
+      --green: #3fb950; --green-bg: #12261a; --red: #f85149; --red-bg: #2d1416;
+      --blue: #58a6ff; --blue-bg: #0f2240; --amber: #d29922; --amber-bg: #2b2111;
+      --gray-bg: #21262d; --bar: #58a6ff; --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+           padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--card); }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .summary { color: var(--muted); }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line);
+           background: var(--card); color: var(--text); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--green); border-color: var(--green); color: #fff; }
+  button.danger { color: var(--red); }
+  main { padding: 20px 24px; display: grid; gap: 20px; max-width: 1400px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); }
+  .card h2 { font-size: 14px; font-weight: 600; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line);
+             display: flex; justify-content: space-between; align-items: baseline; }
+  .card h2 small { font-weight: 400; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; }
+  tr:last-child td { border-bottom: none; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .ok { color: var(--green); background: var(--green-bg); }
+  .bad { color: var(--red); background: var(--red-bg); }
+  .run { color: var(--blue); background: var(--blue-bg); }
+  .warn { color: var(--amber); background: var(--amber-bg); }
+  .idle { color: var(--muted); background: var(--gray-bg); }
+  .muted { color: var(--muted); }
+  .sub { color: var(--muted); font-size: 12px; }
+  .pc { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; padding: 16px; }
+  .metric .label { color: var(--muted); font-size: 12px; }
+  .metric .value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .meter { height: 6px; border-radius: 3px; background: var(--gray-bg); margin-top: 6px; overflow: hidden; }
+  .meter > div { height: 100%; background: var(--bar); border-radius: 3px; }
+  .meter.hot > div { background: var(--red); }
+  .banner { padding: 10px 16px; border-radius: 8px; }
+  .hidden { display: none; }
+  .tabs { display: flex; gap: 6px; }
+  .tabs button { padding: 3px 10px; font-size: 12px; }
+  .tabs button.on { background: var(--blue-bg); color: var(--blue); border-color: transparent; }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); padding: 20px; max-width: 420px; }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+  dialog .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  button.small { padding: 2px 10px; font-size: 12px; }
+  /* live orchestration */
+  .flow { display: grid; grid-template-columns: minmax(0,1fr) 56px minmax(0,1.5fr) 56px minmax(0,1fr) 56px minmax(0,1fr);
+          align-items: center; padding: 16px; gap: 0; }
+  .flow > * { min-width: 0; }
+  .rchip { min-width: 0; max-width: 100%; overflow: hidden; }
+  .rchip .rt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+  .node { min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
+  .col { display: flex; flex-direction: column; gap: 8px; align-self: stretch; justify-content: center; }
+  .coltitle { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; text-align: center; }
+  .stack { display: grid; gap: 6px; }
+  .node { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg);
+          transition: opacity .4s, border-color .4s, box-shadow .4s; text-align: center; }
+  .node.dim { opacity: .45; }
+  .node.hot { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-bg); opacity: 1; }
+  .node.big { min-height: 120px; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+  .node .nt { font-weight: 600; }
+  .node .ns { font-size: 12px; color: var(--muted); }
+  .repo-node { cursor: pointer; text-align: left; display: flex; justify-content: space-between; align-items: center; gap: 6px; font: inherit; color: var(--text); width: 100%; }
+  .repo-node.sel { border-color: var(--green); box-shadow: 0 0 0 3px var(--green-bg); }
+  .runners-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+  .rchip { border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; font-size: 12px; cursor: pointer; text-align: left;
+           background: var(--card); color: var(--text); font-family: inherit; transition: all .3s; }
+  .rchip .rn { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rchip .rs { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rchip.busy { border-color: var(--blue); background: var(--blue-bg); animation: glow 1.6s ease-in-out infinite; }
+  .rchip.off { opacity: .5; border-style: dashed; }
+  @keyframes glow { 0%,100% { box-shadow: 0 0 0 0 rgba(88,166,255,.0); } 50% { box-shadow: 0 0 0 4px rgba(88,166,255,.35); } }
+  .claude-orb { width: 44px; height: 44px; border-radius: 50%; margin: 0 auto 4px; background: radial-gradient(circle at 35% 35%, #f0a37f, #d97757 60%, #b5532f);
+                transition: transform .4s, filter .4s; }
+  .node.hot .claude-orb { animation: breathe 1.8s ease-in-out infinite; }
+  .node.dim .claude-orb { filter: grayscale(.8); }
+  @keyframes breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+  .edge { position: relative; height: 100%; min-height: 40px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .edge::before { content: ''; position: absolute; left: 4px; right: 4px; top: 50%; height: 2px; background: var(--line); }
+  .edge.on::before { height: 4px; margin-top: -1px; border-radius: 2px;
+     background: repeating-linear-gradient(90deg, var(--blue) 0 6px, transparent 6px 14px); background-size: 28px 4px; animation: flowdots .7s linear infinite; }
+  @keyframes flowdots { from { background-position: 0 0; } to { background-position: 28px 0; } }
+  .elabel { position: absolute; top: calc(50% - 22px); left: 0; right: 0; text-align: center; font-size: 11px; color: var(--blue); font-weight: 600; white-space: nowrap; }
+  .tasks { padding: 0 16px 14px; display: grid; gap: 8px; }
+  .task { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; display: grid;
+          grid-template-columns: minmax(220px, 1.2fr) 2fr; gap: 14px; align-items: center; transition: opacity 1s, border-color .3s; background: var(--card); }
+  .task:hover { border-color: var(--blue); }
+  .task.failed { border-color: var(--red); }
+  .task .tt { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task .tm { font-size: 12px; color: var(--muted); }
+  .stepper { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+  .stp { position: relative; text-align: center; font-size: 11px; color: var(--muted); padding-top: 14px; }
+  .stp::before { content: ''; position: absolute; top: 4px; left: 0; right: 0; height: 4px; border-radius: 2px; background: var(--gray-bg); }
+  .stp.done::before { background: var(--green); }
+  .stp.cur::before { background: repeating-linear-gradient(90deg, var(--blue) 0 6px, var(--blue-bg) 6px 12px); background-size: 24px 4px; animation: flowdots .6s linear infinite; }
+  .stp.cur { color: var(--blue); font-weight: 600; }
+  .stp.fail::before { background: var(--red); }
+  .stp.fail { color: var(--red); font-weight: 600; }
+  .tdetail { grid-column: 2; font-size: 12px; color: var(--text); margin-top: -6px; }
+  .quiet { text-align: center; color: var(--muted); padding: 6px 0 2px; }
+  @media (max-width: 1100px) {
+    .flow { grid-template-columns: minmax(0,1fr); }
+    .edge { height: 34px; min-height: 34px; }
+    .edge::before { left: 50%; right: auto; top: 0; bottom: 8px; width: 2px; height: auto; margin: 0; }
+    .edge.on::before { width: 4px; margin-left: -1px; height: auto; background: repeating-linear-gradient(180deg, var(--blue) 0 6px, transparent 6px 14px); background-size: 4px 28px; animation: flowdown .7s linear infinite; }
+    .edge::after { content: '▼'; position: absolute; bottom: -2px; left: 50%; transform: translateX(-50%); font-size: 10px; color: var(--muted); }
+    .edge.on::after { color: var(--blue); }
+    .elabel { top: 8px; left: calc(50% + 10px); right: auto; text-align: left; }
+    .task { grid-template-columns: minmax(0,1fr); }
+    .tdetail { grid-column: 1; margin-top: 0; }
+    .stp { font-size: 10px; }
+  }
+  @keyframes flowdown { from { background-position: 0 0; } to { background-position: 0 28px; } }
+  main > * { min-width: 0; }
+  .card { overflow-x: auto; }
+  @media (max-width: 700px) {
+    header { padding: 12px 14px; gap: 8px; }
+    main { padding: 12px 10px; gap: 14px; }
+    th, td { padding: 6px 8px; }
+    .flow { padding: 10px; }
+    .tasks { padding: 0 10px 10px; }
+    .drawer { width: 100vw; }
+    body.drawer-open main { margin-right: 0; }
+  }
+  .task > * { min-width: 0; }
+  /* right-side review drawer */
+  body.drawer-open main { margin-right: min(52vw, 900px); max-width: none; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(52vw, 900px); background: var(--card);
+            border-left: 1px solid var(--line); box-shadow: -4px 0 16px rgba(0,0,0,.12); display: none;
+            flex-direction: column; z-index: 20; }
+  .drawer.open { display: flex; }
+  .dhead { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .dtitle { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  .dbody { flex: 1; overflow: auto; padding: 16px; }
+  .dactions { border-top: 1px solid var(--line); padding: 12px 16px; display: grid; gap: 8px; }
+  .dactions .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .dactions textarea { width: 100%; min-height: 64px; font: inherit; padding: 8px; border-radius: 6px;
+                       border: 1px solid var(--line); background: var(--bg); color: var(--text); resize: vertical; }
+  .dsec { margin: 0 0 18px; }
+  .dsec > h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+  .md { overflow-wrap: anywhere; }
+  .md img { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); }
+  .md table { width: auto; max-width: 100%; }
+  .md td, .md th { padding: 6px 8px; border: 1px solid var(--line); }
+  .md pre, .md code { background: var(--bg); border-radius: 4px; font-family: Consolas, monospace; font-size: 12px; }
+  .md pre { padding: 8px; overflow: auto; }
+  .comment { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 10px; }
+  .comment .chead { padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--bg); font-size: 12px; color: var(--muted); border-radius: 8px 8px 0 0; }
+  .comment .md { padding: 10px 12px; }
+  details.file { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 8px; }
+  details.file > summary { padding: 6px 10px; cursor: pointer; font-family: Consolas, monospace; font-size: 12px; display: flex; gap: 8px; }
+  details.file > summary .stat { margin-left: auto; }
+  .diff { margin: 0; font: 12px/1.45 Consolas, "Cascadia Mono", monospace; overflow: auto; border-top: 1px solid var(--line); }
+  .diff div { padding: 0 10px; white-space: pre; }
+  .diff .add { background: var(--green-bg); color: var(--green); }
+  .diff .del { background: var(--red-bg); color: var(--red); }
+  .diff .hunk { background: var(--blue-bg); color: var(--blue); }
+  .diff .kw { color: #8250df; font-weight: 600; }
+  .diff .str { color: #0a3069; }
+  @media (prefers-color-scheme: dark) { .diff .kw { color: #d2a8ff; } .diff .str { color: #a5d6ff; } }
+  .steps { list-style: none; padding: 0; margin: 0; }
+  .steps li { padding: 3px 0; display: flex; gap: 8px; align-items: baseline; }
+  pre.runlog { margin: 0; max-height: 50vh; overflow: auto; background: var(--bg); padding: 10px; border-radius: 6px;
+               font: 12px/1.45 Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+  .note { padding: 8px 12px; border-radius: 6px; background: var(--amber-bg); color: var(--amber); font-size: 13px; }
+  .row-click { cursor: pointer; }
+  .row-click:hover td { background: var(--bg); }
+  .livebox { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 0 var(--green); animation: pulse 1.6s infinite; }
+  .dot.stale { background: var(--red); animation: none; }
+  .dot.wait { background: var(--amber); animation: none; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(63,185,80,.6); } 70% { box-shadow: 0 0 0 8px rgba(63,185,80,0); } 100% { box-shadow: 0 0 0 0 rgba(63,185,80,0); } }
+  .ghbanner { padding: 12px 16px; border-radius: 8px; border: 1px solid var(--red); background: var(--red-bg); color: var(--text); }
+  .ghbanner strong { color: var(--red); }
+  .ghbanner.ok { border-color: var(--line); background: var(--card); }
+  .ghbanner.ok strong { color: var(--green); }
+  button.live { color: var(--blue); border-color: var(--blue); }
+  dialog#logDlg { max-width: none; width: min(1100px, 94vw); height: 86vh; padding: 0; display: none; flex-direction: column; }
+  dialog#logDlg[open] { display: flex; }
+  .loghead { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .loghead .spacer { flex: 1; }
+  pre#logBody { flex: 1; margin: 0; padding: 12px 16px; overflow: auto; font: 12px/1.5 Consolas, "Cascadia Mono", monospace;
+                white-space: pre-wrap; word-break: break-word; background: var(--bg); }
+  pre#logBody .ts { color: var(--muted); }
+  pre#logBody .err { color: var(--red); }
+  pre#logBody .grp { color: var(--blue); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GitHub Runners</h1>
+  <span id="summary" class="summary">Loading…</span>
+  <span class="spacer"></span>
+  <span id="live" class="livebox"><span id="dot" class="dot"></span><span id="ago">connecting…</span></span>
+  <span id="updated" class="sub"></span>
+  <button id="btnRefresh">Refresh</button>
+  <button id="btnStart" class="primary">Start runners</button>
+  <button id="btnStop" class="danger">Stop runners</button>
+</header>
+
+<main>
+  <section class="card">
+    <h2><span>Live orchestration <small id="orchNote"></small></span><span id="filterChip"></span></h2>
+    <div class="flow">
+      <div class="col">
+        <div class="coltitle">GitHub repos</div>
+        <div id="repoNodes" class="stack"></div>
+      </div>
+      <div class="edge" id="e1"><span class="elabel" id="e1l"></span></div>
+      <div class="col">
+        <div class="coltitle">Mani's PC · 8 runners</div>
+        <div id="pcNode" class="node pcnode"></div>
+      </div>
+      <div class="edge" id="e2"><span class="elabel" id="e2l"></span></div>
+      <div class="col">
+        <div class="coltitle">Claude (Anthropic)</div>
+        <div id="claudeNode" class="node big"></div>
+      </div>
+      <div class="edge" id="e3"><span class="elabel" id="e3l"></span></div>
+      <div class="col">
+        <div class="coltitle">Back on GitHub</div>
+        <div id="resultNode" class="node big"></div>
+      </div>
+    </div>
+    <div id="tasks" class="tasks"></div>
+  </section>
+
+  <div id="ghBanner" class="ghbanner hidden"></div>
+  <div id="banner" class="banner hidden"></div>
+
+  <section class="card">
+    <h2>Runners <small id="runnersNote"></small></h2>
+    <table>
+      <thead><tr><th>Repo</th><th>Runner</th><th>On this PC</th><th>GitHub</th><th>Current job</th><th>Running for</th><th>Log</th></tr></thead>
+      <tbody id="runners"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Pull requests &amp; issues <small id="itemsNote"></small></h2>
+    <table>
+      <thead><tr><th>Type</th><th>Repo</th><th>Title</th><th>Author</th><th>Age</th><th>Checks</th><th>Screenshots</th><th>Merge</th></tr></thead>
+      <tbody id="items"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Jobs
+      <span class="tabs">
+        <button data-f="all" class="on">All</button>
+        <button data-f="active">Running &amp; queued</button>
+        <button data-f="failed">Failed</button>
+      </span>
+    </h2>
+    <table>
+      <thead><tr><th>Status</th><th>Repo</th><th>Workflow</th><th>Issue / PR</th><th>Runner</th><th>Started</th><th>Duration</th></tr></thead>
+      <tbody id="runs"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>This PC <small id="pcNote"></small></h2>
+    <div class="pc" id="pc"></div>
+  </section>
+</main>
+
+<aside id="drawer" class="drawer" aria-hidden="true">
+  <div class="dhead">
+    <div style="min-width:0">
+      <div id="dKicker" class="sub"></div>
+      <div id="dTitle" class="dtitle"></div>
+    </div>
+    <span class="spacer"></span>
+    <span id="dLive" class="sub"></span>
+    <a id="dGh" href="#" target="_blank" rel="noopener" class="sub">Open on GitHub ↗</a>
+    <button id="dClose" title="Close">✕</button>
+  </div>
+  <div id="dBody" class="dbody"></div>
+  <div id="dActions" class="dactions"></div>
+</aside>
+
+<dialog id="askDlg">
+  <strong id="askTitle"></strong>
+  <div id="askText" class="muted" style="margin-top:8px"></div>
+  <div class="actions">
+    <button id="askNo">Cancel</button>
+    <button id="askYes" class="primary">Confirm</button>
+  </div>
+</dialog>
+
+<dialog id="logDlg">
+  <div class="loghead">
+    <strong id="logTitle">Log</strong>
+    <span id="logState" class="sub"></span>
+    <span class="spacer"></span>
+    <label class="sub"><input type="checkbox" id="logFollow" checked> Follow</label>
+    <button id="logClose">Close</button>
+  </div>
+  <pre id="logBody"></pre>
+</dialog>
+
+<dialog id="confirm">
+  <strong>Stop all runners?</strong>
+  <p id="confirmText" class="muted"></p>
+  <div class="actions">
+    <button id="cancelStop">Cancel</button>
+    <button id="okStop" class="primary" style="background:var(--red);border-color:var(--red)">Stop runners</button>
+  </div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let last = null, filter = 'all', timer = null;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pill = (cls, text) => `<span class="pill ${cls}">${esc(text)}</span>`;
+const gb = (b) => (b / 1073741824).toFixed(1);
+function dur(s) {
+  if (s == null) return '–';
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60), r = s % 60;
+  if (m < 60) return `${m}m ${String(r).padStart(2, '0')}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+function when(iso) {
+  if (!iso) return '–';
+  const d = new Date(iso), now = new Date();
+  const t = d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+  return d.toDateString() === now.toDateString() ? t : d.toLocaleDateString([], {month: 'short', day: 'numeric'}) + ' ' + t;
+}
+// every link that can open in the right-side drawer carries data-kind / data-repo / data-id
+const dlink = (kind, repo, id, url, text) =>
+  `<a href="${esc(url)}" data-kind="${kind}" data-repo="${esc(repo)}" data-id="${esc(id)}">${text}</a>`;
+function linkCell(l, title, repo) {
+  if (!l) return `<span class="muted">${esc(title || '–')}</span>`;
+  return dlink(l.kind === 'PR' ? 'pr' : 'issue', repo, l.number, l.url, `${esc(l.kind)} #${l.number}`) +
+         `<div class="sub">${esc(title)}</div>`;
+}
+function age(iso) {
+  const s = Math.round((Date.now() - new Date(iso)) / 1000);
+  if (s < 3600) return Math.max(1, Math.round(s / 60)) + 'm';
+  if (s < 86400) return Math.round(s / 3600) + 'h';
+  return Math.round(s / 86400) + 'd';
+}
+const checksPill = (c) => ({passing: pill('ok', 'passing'), failing: pill('bad', 'failing'), running: pill('run', 'running'),
+                            none: pill('idle', 'no checks')})[c] || pill('idle', c || '–');
+function runStatus(r) {
+  if (r.status === 'in_progress') return pill('run', 'running');
+  if (r.status !== 'completed') return pill('warn', r.status);
+  return ({success: pill('ok', 'success'), failure: pill('bad', 'failed'), cancelled: pill('idle', 'cancelled'),
+           skipped: pill('idle', 'skipped')})[r.conclusion] || pill('idle', r.conclusion || 'done');
+}
+function meter(label, used, total, unit, extra) {
+  const pct = total ? Math.round(100 * used / total) : 0;
+  return `<div class="metric"><div class="label">${esc(label)}</div>
+    <div class="value">${pct}%</div>
+    <div class="sub">${used != null ? `${gb(used)} of ${gb(total)} ${unit}` : ''}${extra ? ' · ' + esc(extra) : ''}</div>
+    <div class="meter ${pct >= 85 ? 'hot' : ''}"><div style="width:${pct}%"></div></div></div>`;
+}
+
+function render(data) {
+  last = data;
+  const s = data.snapshot;
+  const busy = !!data.action;
+  $('btnStart').disabled = busy; $('btnStop').disabled = busy; $('btnRefresh').disabled = busy;
+
+  const banner = $('banner');
+  if (busy) {
+    banner.className = 'banner pill warn'; banner.style.display = 'block';
+    banner.textContent = `${data.action_msg} (${data.action_s ?? 0}s)`;
+  } else if (s && s.error) {
+    banner.className = 'banner pill bad'; banner.style.display = 'block'; banner.textContent = s.error;
+  } else { banner.className = 'banner hidden'; banner.style.display = ''; }
+
+  if (!s) { $('summary').textContent = 'Collecting data…'; return; }
+  // only redraw when there is new data, so clicks, hovers and text selection aren't interrupted
+  const key = s.generated_at + '|' + filter;
+  if (key === window.lastKey) return;
+  window.lastKey = key;
+
+  // GitHub status banner
+  const gs = s.github_status || [];
+  const nice = {major_outage: 'major outage', partial_outage: 'partial outage', degraded_performance: 'degraded',
+                under_maintenance: 'maintenance', operational: 'working'};
+  const bad = gs.filter(c => c.status !== 'operational');
+  const gb_ = $('ghBanner');
+  if (bad.length) {
+    const actionsDown = bad.some(c => c.name === 'Actions');
+    gb_.className = 'ghbanner';
+    gb_.innerHTML = `<strong>GitHub is having problems:</strong> ` +
+      bad.map(c => `${esc(c.name)} – ${esc(nice[c.status] || c.status)}`).join(' · ') +
+      `<div class="sub" style="margin-top:4px">${actionsDown
+        ? 'New jobs cannot start until GitHub recovers. Your PC and runners are fine — nothing to fix here. Jobs will appear below once GitHub is back.'
+        : 'Jobs may start late or show up slowly. Your PC and runners are fine.'}
+        <a href="https://www.githubstatus.com" target="_blank" rel="noopener">githubstatus.com</a></div>`;
+  } else if (gs.length) {
+    gb_.className = 'ghbanner ok';
+    gb_.innerHTML = '<strong>GitHub: all working</strong> <span class="sub">Actions, Webhooks and Issues are operational.</span>';
+  } else { gb_.className = 'ghbanner hidden'; }
+  const online = s.runners.filter(r => r.status === 'online').length;
+  const working = s.runners.filter(r => r.busy).length;
+  const queued = s.runs.filter(r => r.status !== 'completed' && r.status !== 'in_progress').length;
+  $('summary').innerHTML = (s.wsl_up ? pill('ok', 'WSL running') : pill('bad', 'WSL stopped')) +
+    ` &nbsp;${online} of ${s.runners.length} runners online · ${working} busy · ${queued} queued`;
+  $('updated').textContent = `Updated ${new Date(s.generated_at).toLocaleTimeString()} (${s.took_ms} ms) · auto every ${data.refresh_seconds}s`;
+
+  // runners
+  $('runners').innerHTML = s.runners.filter(r => inRepo(r.repo)).map(r => {
+    const job = r.job;
+    const gh = r.status !== 'online' ? pill('bad', 'offline') : r.busy ? pill('run', 'busy') : pill('ok', 'online · idle');
+    return `<tr>
+      <td>${esc(r.repo)}</td><td>${esc(r.name)}</td>
+      <td>${r.service === 'Running' ? pill('ok', 'Running') : pill('bad', 'Stopped')}</td>
+      <td>${gh}</td>
+      <td>${job ? `${dlink('run', job.repo, job.run_id, job.url, esc(job.workflow))}
+                   <div class="sub">${job.link ? esc(job.link.kind) + ' #' + job.link.number + ' · ' : ''}${esc(job.title)}</div>`
+                : r.busy ? '<span class="muted">busy (details loading)</span>' : '<span class="muted">–</span>'}</td>
+      <td class="num">${job ? dur(job.running_s) : '–'}</td>
+      <td><button class="small ${r.busy ? 'live' : ''}" data-log="${esc(r.name)}">${r.busy ? 'Live log' : 'Last log'}</button></td></tr>`;
+  }).join('') || `<tr><td colspan="7" class="muted">No runners found.</td></tr>`;
+  document.querySelectorAll('[data-log]').forEach(b => b.onclick = () => openLog(b.dataset.log));
+  $('runnersNote').textContent = `${s.runners.length} runners · label mani-pc`;
+
+  // runs
+  let runs = s.runs.filter(r => inRepo(r.repo));
+  if (filter === 'active') runs = runs.filter(r => r.status !== 'completed');
+  if (filter === 'failed') runs = runs.filter(r => r.conclusion === 'failure');
+  $('runs').innerHTML = runs.map(r => `<tr>
+      <td>${runStatus(r)}</td>
+      <td>${esc(r.repo)}</td>
+      <td>${dlink('run', r.repo, r.id, r.url, esc(r.workflow))}<div class="sub">${esc(r.event)}</div></td>
+      <td>${linkCell(r.link, r.title, r.repo)}</td>
+      <td>${r.runners.length ? r.runners.map(esc).join('<br>') : '<span class="muted">–</span>'}</td>
+      <td class="num">${when(r.started_at || r.created_at)}</td>
+      <td class="num">${dur(r.duration_s)}</td></tr>`).join('')
+    || `<tr><td colspan="7" class="muted">${filter === 'active' ? 'No running or queued jobs right now.' : 'No runs.'}</td></tr>`;
+
+  // PRs & issues
+  const items = (s.items || []).filter(i => inRepo(i.repo));
+  $('itemsNote').textContent = `${items.filter(i => i.kind === 'pr').length} open PRs · ${items.filter(i => i.kind === 'issue').length} open issues · click a row to review`;
+  $('items').innerHTML = items.map(i => `<tr class="row-click" data-kind="${i.kind}" data-repo="${esc(i.repo)}" data-id="${i.number}">
+      <td>${i.kind === 'pr' ? pill('run', 'PR') : pill('idle', 'Issue')}</td>
+      <td>${esc(i.repo)}</td>
+      <td>${dlink(i.kind, i.repo, i.number, i.url, '#' + i.number + ' ' + esc(i.title))}
+          ${i.labels.length ? `<div class="sub">${i.labels.map(esc).join(' · ')}</div>` : ''}</td>
+      <td class="sub">${esc(i.author)}</td>
+      <td class="num">${age(i.created_at)}</td>
+      <td>${i.kind === 'pr' ? checksPill(i.checks) : '<span class="muted">–</span>'}</td>
+      <td>${i.kind === 'pr' ? (i.screenshots ? pill('ok', 'yes') : pill('idle', 'no')) : '<span class="muted">–</span>'}</td>
+      <td>${i.kind !== 'pr' ? '<span class="muted">–</span>' : i.block ? `<span class="sub" title="${esc(i.block)}">${pill('warn', 'not ready')}</span>` : pill('ok', 'ready')}</td>
+    </tr>`).join('') || `<tr><td colspan="8" class="muted">No open pull requests or issues.</td></tr>`;
+
+  // PC
+  const pc = s.pc;
+  if (pc) {
+    let html = `<div class="metric"><div class="label">Windows CPU</div><div class="value">${pc.cpu_percent ?? '–'}%</div>
+      <div class="sub">${pc.cpu_count} threads</div><div class="meter ${pc.cpu_percent >= 85 ? 'hot' : ''}"><div style="width:${pc.cpu_percent || 0}%"></div></div></div>`;
+    html += meter('Windows RAM', pc.win_ram_used, pc.win_ram_total, 'GB');
+    html += meter('Disk C:', pc.disk_used, pc.disk_total, 'GB');
+    if (pc.wsl) {
+      const lp = Math.min(100, Math.round(100 * pc.wsl.load1 / pc.wsl.cpus));
+      html += `<div class="metric"><div class="label">WSL CPU load (1 min)</div><div class="value">${pc.wsl.load1.toFixed(2)}</div>
+        <div class="sub">of ${pc.wsl.cpus} CPUs</div><div class="meter ${lp >= 85 ? 'hot' : ''}"><div style="width:${lp}%"></div></div></div>`;
+      html += meter('WSL RAM', pc.wsl.ram_used, pc.wsl.ram_total, 'GB', 'limit set in .wslconfig');
+      html += meter('WSL disk', pc.wsl.disk_used, pc.wsl.disk_total, 'GB');
+    } else {
+      html += `<div class="metric"><div class="label">WSL</div><div class="value">off</div><div class="sub">Start runners to see WSL usage</div></div>`;
+    }
+    $('pc').innerHTML = html;
+  }
+}
+
+let serverOk = false;
+async function load() {
+  try {
+    const r = await fetch('/api/status', {cache: 'no-store'});
+    const data = await r.json();
+    if (window.pageVersion && data.version && data.version !== window.pageVersion) { location.reload(); return; }
+    window.pageVersion = window.pageVersion || data.version;
+    render(data);
+    serverOk = true;
+  } catch (e) {
+    serverOk = false;
+    $('summary').innerHTML = pill('bad', 'Dashboard server is not running') + ' Double-click "GitHub Runners" on the desktop.';
+  }
+  tickAgo();
+}
+// "Updated N s ago" ticks every second; dot pulses green while data is fresh.
+function tickAgo() {
+  const s = last?.snapshot, dot = $('dot'), ago = $('ago');
+  if (!serverOk) { dot.className = 'dot stale'; ago.textContent = 'not connected'; return; }
+  if (!s) { dot.className = 'dot wait'; ago.textContent = 'loading…'; return; }
+  const sec = Math.max(0, Math.round((Date.now() - new Date(s.generated_at)) / 1000));
+  ago.textContent = `Live · updated ${sec}s ago`;
+  dot.className = sec > 45 ? 'dot stale' : 'dot';
+  if (sec > 45) ago.textContent = `Not updating (last ${sec}s ago)`;
+}
+setInterval(tickAgo, 1000);
+async function post(path) {
+  await fetch(path, {method: 'POST', headers: {'X-Dashboard': '1'}});
+  setTimeout(load, 300);
+}
+function schedule() {
+  clearInterval(timer);
+  timer = setInterval(load, last && last.action ? 2000 : 5000);
+}
+
+$('btnRefresh').onclick = () => post('/api/refresh').then(() => setTimeout(load, 2500));
+$('btnStart').onclick = () => post('/api/start');
+$('btnStop').onclick = () => {
+  const busy = last?.snapshot?.runners.filter(r => r.busy) || [];
+  $('confirmText').textContent = busy.length
+    ? `${busy.length} runner(s) are in the middle of a job (${busy.map(r => r.name).join(', ')}). Stopping will make those jobs fail.`
+    : 'No jobs are running. New jobs will wait in the queue until you start the runners again.';
+  $('confirm').showModal();
+};
+$('cancelStop').onclick = () => $('confirm').close();
+$('okStop').onclick = () => { $('confirm').close(); post('/api/stop'); };
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  filter = b.dataset.f; window.lastKey = '';
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  if (last) render(last);
+});
+
+// ---- live orchestration (refreshes every 2 s) ----
+let repoFilter = null, lastFlows = null;
+const REPOS = ['little-kitchen', 'muddy-paws-spa', 'Book', 'Lapi'];
+const inRepo = (r) => !repoFilter || r === repoFilter;
+
+function renderFlows(f) {
+  // Driven only by what is happening right now: the PC is checked every 2 s, GitHub every 2 s.
+  lastFlows = f;
+  const active = (f.tasks || []).filter(t => inRepo(t.repo));
+  const runners = (f.runners || []).filter(r => inRepo(r.repo));
+  const working = runners.filter(r => r.busy);
+  const idleN = runners.length - working.length;
+  const taskOf = (name) => active.find(t => t.runner === name);
+  const ref = (t) => t ? (t.link ? `${esc(t.repo)} ${esc(t.link.kind)} #${t.link.number}` : esc(t.repo)) : '';
+  const openAttr = (t) => {
+    if (!t) return '';
+    if (t.id) return `data-kind="run" data-repo="${esc(t.repo)}" data-id="${t.id}"`;
+    return t.runner ? `data-runner="${esc(t.runner)}"` : '';
+  };
+
+  // GitHub column: only repos with work right now; the rest collapse into one muted line
+  const busyRepos = REPOS.filter(r => active.some(t => t.repo === r) && inRepo(r));
+  const quietRepos = REPOS.filter(r => !busyRepos.includes(r) && inRepo(r));
+  $('repoNodes').innerHTML = busyRepos.map(r => {
+    const n = active.filter(t => t.repo === r).length;
+    return `<button class="node repo-node hot ${repoFilter === r ? 'sel' : ''}" data-repo-filter="${r}" title="Show only ${r}">
+      <span>${esc(r)}</span>${pill('run', n + ' active')}</button>`;
+  }).join('') + (quietRepos.length ? `<div class="ns muted" style="text-align:center">${quietRepos.map(r =>
+      `<a href="#" data-repo-filter="${r}">${esc(r)}</a>`).join(' · ')} — idle</div>` : '');
+
+  // PC column: only busy workers, each with the issue/PR it works on and what it is doing
+  $('pcNode').className = 'node pcnode ' + (working.length ? 'hot' : 'dim');
+  $('pcNode').innerHTML = `<div class="nt">🖥️ Mani's PC ${f.wsl_up ? '' : '— WSL stopped'}</div>
+    ${working.length ? `<div class="runners-grid" style="grid-template-columns:1fr">${working.map(r => {
+      const t = taskOf(r.name);
+      const doing = r.claude ? 'Claude is working' : r.browser ? 'taking screenshots' : t ? t.label : 'working';
+      return `<button class="rchip busy" ${openAttr(t) || `data-runner="${esc(r.name)}"`} title="${esc(t ? (t.title || '') : '')}">
+        <div class="rn">${esc(r.name)}</div>
+        <div class="rs">${t ? ref(t) : 'job details coming from GitHub…'}</div>
+        ${t && t.title ? `<div class="rt">${esc(t.title)}</div>` : ''}
+        <div class="rs" style="color:var(--blue)">● ${esc(doing)}</div></button>`;
+    }).join('')}</div>` : ''}
+    <div class="ns">${working.length ? working.length + ' working · ' : ''}${idleN} runner${idleN === 1 ? '' : 's'} idle</div>`;
+
+  // Claude: lit only while a Claude step is really running on a worker
+  const claudeNow = working.filter(r => r.claude);
+  $('claudeNode').className = 'node big ' + (claudeNow.length ? 'hot' : 'dim');
+  $('claudeNode').innerHTML = `<div class="claude-orb"></div><div class="nt">Claude</div>` + (claudeNow.length
+    ? claudeNow.map(r => { const t = taskOf(r.name);
+        return `<div class="ns" style="color:var(--text)"><b>${esc(r.name.replace('mani-pc-', ''))}</b> → ${t ? ref(t) : 'a job'}<br>${t ? esc(t.detail) : ''}</div>`; }).join('')
+    : '<div class="ns">not working right now</div>');
+
+  // Back on GitHub: lit only while a job is publishing (commit / PR / comment / screenshots upload)
+  const publishing = active.filter(t => t.stage === 4);
+  $('resultNode').className = 'node big ' + (publishing.length ? 'hot' : 'dim');
+  $('resultNode').innerHTML = `<div class="nt">PRs · comments</div>` + (publishing.length
+    ? publishing.map(t => `<div class="ns" style="color:var(--text)">${ref(t)}: ${esc(t.detail)}</div>`).join('')
+    : '<div class="ns">nothing being posted</div>');
+
+  // edges animate only for real movement
+  const e = (id, list) => { $(id).classList.toggle('on', list.length > 0); $(id + 'l').textContent = list.length ? list.length + ' →' : ''; };
+  e('e1', active.filter(t => t.stage <= 2));
+  e('e2', active.filter(t => t.claude_now));
+  e('e3', publishing);
+
+  // task cards: only work that is queued or running right now
+  const stages = f.stages || ['Received', 'Queued', 'On runner', 'Working', 'Publishing', 'Done'];
+  if (!active.length) {
+    $('tasks').innerHTML = `<div class="quiet">All quiet — no worker is running a job${repoFilter ? ' in ' + esc(repoFilter) : ''}.</div>`;
+    $('orchNote').textContent = 'idle · checked ' + new Date(f.checked_at || Date.now()).toLocaleTimeString();
+  } else {
+    $('tasks').innerHTML = active.map(t => {
+      const steps = stages.map((s, i) => {
+        const cls = i < t.stage ? 'done' : i === t.stage ? (t.failed ? 'fail' : 'cur') : '';
+        return `<div class="stp ${cls}">${esc(i === t.stage ? t.label : (i === 3 && t.claude ? 'Claude' : s))}</div>`;
+      }).join('');
+      return `<div class="task" ${openAttr(t)}>
+        <div><div class="tt">${t.link ? esc(t.link.kind) + ' #' + t.link.number + ' · ' : ''}${esc(t.title || t.workflow)}</div>
+          <div class="tm">${esc(t.repo)} · ${esc(t.workflow)} · ${esc(t.trigger || '')} · ${t.runner ? '<b>' + esc(t.runner) + '</b>' : 'waiting for a worker'}
+          ${t.running_s != null ? ' · <span data-since="' + new Date(Date.now() - t.running_s * 1000).toISOString() + '">' + dur(t.running_s) + '</span>' : ''}
+          ${t.gh_delayed ? ' · ' + pill('warn', 'GitHub delayed') : ''}</div></div>
+        <div class="stepper">${steps}</div>
+        <div class="tdetail">● ${esc(t.detail)}</div>
+      </div>`;
+    }).join('');
+    $('orchNote').textContent = `${active.length} running/queued · checked ${new Date(f.checked_at || Date.now()).toLocaleTimeString()}`;
+  }
+  $('filterChip').innerHTML = repoFilter ? `<button class="small" id="clearFilter">Showing ${esc(repoFilter)} ✕</button>` : '';
+}
+
+function tickTaskTimes() {
+  document.querySelectorAll('[data-since]').forEach(x => { x.textContent = dur(Math.round((Date.now() - new Date(x.dataset.since)) / 1000)); });
+}
+async function loadFlows() {
+  try {
+    const f = await (await fetch('/api/flows', {cache: 'no-store'})).json();
+    // redraw only when the real state changed (not just the clock), so animations stay smooth
+    const key = JSON.stringify({...f, checked_at: null, tasks: (f.tasks || []).map(t => ({...t, running_s: null}))});
+    if (key === window.lastFlowsTxt) {
+      tickTaskTimes();
+      $('orchNote').textContent = $('orchNote').textContent.replace(/checked .*$/, 'checked ' + new Date(f.checked_at || Date.now()).toLocaleTimeString());
+      return;
+    }
+    window.lastFlowsTxt = key; renderFlows(f);
+  } catch (e) {}
+}
+setInterval(loadFlows, 2000);
+loadFlows();
+
+document.addEventListener('click', e => {
+  const rf = e.target.closest('[data-repo-filter]');
+  if (rf) { window.lastFlowsTxt = ''; repoFilter = repoFilter === rf.dataset.repoFilter ? null : rf.dataset.repoFilter; window.lastKey = ''; if (lastFlows) renderFlows(lastFlows); if (last) render(last); return; }
+  if (e.target.closest('#clearFilter')) { window.lastFlowsTxt = ''; repoFilter = null; window.lastKey = ''; if (lastFlows) renderFlows(lastFlows); if (last) render(last); return; }
+  const rc = e.target.closest('[data-runner]');
+  if (rc) {
+    const name = rc.dataset.runner, s = last?.snapshot;
+    const rn = s?.runners.find(r => r.name === name);
+    if (rn?.job?.run_id) return openDrawer('run', rn.job.repo, rn.job.run_id);
+    const prev = s?.runs.find(r => r.runners.includes(name));
+    if (prev) return openDrawer('run', prev.repo, prev.id);
+    openLog(name);
+  }
+});
+
+// ---- right-side review drawer ----
+let cur = null, dTimer = null, dJson = '';
+
+function ask(title, html, yesText, danger) {
+  return new Promise(res => {
+    $('askTitle').textContent = title; $('askText').innerHTML = html;
+    const yes = $('askYes'); yes.textContent = yesText || 'Confirm';
+    yes.style.background = danger ? 'var(--red)' : ''; yes.style.borderColor = danger ? 'var(--red)' : '';
+    const done = (v) => { $('askDlg').close(); yes.onclick = $('askNo').onclick = null; res(v); };
+    yes.onclick = () => done(true); $('askNo').onclick = () => done(false);
+    $('askDlg').showModal();
+  });
+}
+
+// one pass over the escaped line: strings and keywords, so markup we add is never re-highlighted
+const TOK = /(&quot;.*?&quot;|&#39;.*?&#39;|`[^`]*`)|\b(const|let|var|function|return|if|else|for|while|import|from|export|default|class|new|async|await|def|true|false|null|None|True|False)\b/g;
+function diffHtml(patch) {
+  return patch.split('\n').map(l => {
+    const cls = l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : '';
+    let h = esc(l);
+    if (!cls || cls === 'add' || cls === 'del') {
+      h = h.replace(TOK, (m, str, kw) => str ? `<span class="str">${str}</span>` : `<span class="kw">${kw}</span>`);
+    }
+    return `<div class="${cls}">${h || ' '}</div>`;
+  }).join('');
+}
+function stepIcon(st) {
+  if (st.status !== 'completed') return st.status === 'in_progress' ? pill('run', 'running') : pill('idle', st.status);
+  return st.conclusion === 'success' ? pill('ok', 'ok') : st.conclusion === 'skipped' ? pill('idle', 'skipped') : pill('bad', st.conclusion);
+}
+
+function renderDrawer(d) {
+  const body = $('dBody'), keepScroll = body.scrollTop;
+  const openFiles = new Set([...body.querySelectorAll('details.file[open]')].map(x => x.dataset.name));
+  const logEl = body.querySelector('pre.runlog'), logAtEnd = !logEl || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 30;
+  if (d.error) { body.innerHTML = `<div class="note">${esc(d.error)}</div>`; return; }
+  $('dGh').href = d.url;
+  let h = '';
+  if (d.kind === 'pr' || d.kind === 'issue') {
+    $('dKicker').innerHTML = `${esc(d.repo)} · ${d.kind === 'pr' ? 'Pull request' : 'Issue'} #${d.number} · ` +
+      (d.merged ? pill('run', 'merged') : d.state === 'open' ? pill('ok', 'open') : pill('idle', 'closed')) +
+      ` · by ${esc(d.author)} · ${age(d.created_at)} ago`;
+    $('dTitle').textContent = d.title;
+    if (d.kind === 'pr') {
+      h += `<div class="dsec"><div class="sub">${esc(d.branch)} → ${esc(d.base)} · ${d.changed_files} files · ` +
+           `<span style="color:var(--green)">+${d.additions}</span> <span style="color:var(--red)">−${d.deletions}</span> · checks ${checksPill(d.checks_state)}</div>` +
+           (d.block ? `<div class="note" style="margin-top:8px">Can't merge yet: ${esc(d.block)}</div>` : '') + `</div>`;
+    }
+    h += `<div class="dsec"><h3>Description</h3><div class="md">${d.body_html || '<span class="muted">No description.</span>'}</div></div>`;
+    if (d.kind === 'pr' && d.checks.length) {
+      h += `<div class="dsec"><h3>Checks</h3><ul class="steps">${d.checks.map(c =>
+        `<li>${stepIcon(c)} <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.name)}</a></li>`).join('')}</ul></div>`;
+    }
+    h += `<div class="dsec"><h3>Comments (${d.comments.length})</h3>` + (d.comments.map(c =>
+      `<div class="comment"><div class="chead"><strong>${esc(c.author)}</strong> · ${age(c.created_at)} ago</div><div class="md">${c.body_html || ''}</div></div>`
+    ).join('') || '<span class="muted">No comments yet.</span>') + `</div>`;
+    if (d.kind === 'pr') {
+      const code = d.files.filter(f => !f.binary), bin = d.files.filter(f => f.binary);
+      h += `<div class="dsec"><h3>Changed files (${d.files.length})</h3>` + code.map(f =>
+        `<details class="file" data-name="${esc(f.name)}" ${openFiles.has(f.name) || (code.length <= 3 && !dJson) ? 'open' : ''}>
+           <summary>${esc(f.name)} <span class="sub">${esc(f.status)}</span><span class="stat"><span style="color:var(--green)">+${f.additions}</span> <span style="color:var(--red)">−${f.deletions}</span></span></summary>
+           <div class="diff">${f.patch ? diffHtml(f.patch) : ''}</div></details>`).join('') +
+        (bin.length ? `<div class="sub">${bin.length} image/binary file(s): ${bin.map(f => esc(f.name.split('/').pop())).join(', ')}</div>` : '') + `</div>`;
+    }
+  } else if (d.kind === 'run') {
+    const st = d.status === 'completed' ? (d.conclusion === 'success' ? pill('ok', 'success') : pill('bad', d.conclusion)) : pill('run', d.status);
+    $('dKicker').innerHTML = `${esc(d.repo)} · Workflow run · ${st} · ${esc(d.event)} · ${when(d.started_at || d.created_at)}`;
+    $('dTitle').textContent = `${d.workflow} — ${d.title || ''}`;
+    for (const j of d.jobs) {
+      h += `<div class="dsec"><h3>Job: ${esc(j.name)} · ${esc(j.runner || 'waiting for runner')}</h3><ul class="steps">` +
+        j.steps.map(s => `<li>${stepIcon(s)} ${esc(s.name)} <span class="sub">${s.started_at && s.completed_at ? dur(Math.round((new Date(s.completed_at) - new Date(s.started_at)) / 1000)) : ''}</span></li>`).join('') + `</ul></div>`;
+    }
+    const lg = d.log || {lines: []};
+    h += `<div class="dsec"><h3>Log ${lg.source === 'live' ? pill('run', 'LIVE from ' + esc(lg.runner)) : lg.source === 'stored' ? '(from GitHub)' : ''}</h3>` +
+         `<pre class="runlog">${lg.lines.length ? fmtLog(lg.lines) : '<span class="ts">No log yet.</span>'}</pre></div>`;
+  }
+  body.innerHTML = h;
+  body.querySelectorAll('details.file').forEach(x => { if (openFiles.has(x.dataset.name)) x.open = true; });
+  body.scrollTop = keepScroll;
+  const nl = body.querySelector('pre.runlog');
+  if (nl && logAtEnd) nl.scrollTop = nl.scrollHeight;
+  renderActions(d);
+}
+
+function renderActions(d) {
+  const a = $('dActions');
+  if (d.kind !== 'pr' && d.kind !== 'issue') { a.innerHTML = ''; return; }
+  if (a.dataset.for === `${d.repo}#${d.number}`) {  // keep the typed comment; just refresh the buttons
+    a.querySelector('#mergeBtn')?.toggleAttribute('disabled', !!d.block);
+    const why = a.querySelector('#mergeWhy'); if (why) why.textContent = d.block || '';
+    return;
+  }
+  a.dataset.for = `${d.repo}#${d.number}`;
+  const open = d.state === 'open';
+  a.innerHTML = `<textarea id="cText" placeholder="Write a comment… e.g. “@claude please make the button green”"></textarea>
+    <div class="row">
+      <button id="cBtn">Post comment</button>
+      <span class="spacer" style="flex:1"></span>
+      ${open ? `<button id="closeBtn" class="danger">Close ${d.kind === 'pr' ? 'PR' : 'issue'}</button>` : ''}
+      ${d.kind === 'pr' && open ? `<button id="mergeBtn" class="primary" ${d.block ? 'disabled' : ''}>Squash &amp; merge</button>` : ''}
+    </div>
+    ${d.kind === 'pr' && open ? `<div id="mergeWhy" class="sub" style="text-align:right">${esc(d.block || '')}</div>` : ''}`;
+  $('cBtn').onclick = async () => {
+    const text = $('cText').value.trim(); if (!text) return;
+    if (await ask('Post this comment?', `On <b>${esc(d.repo)} #${d.number}</b> as Maniatramco:<pre class="runlog" style="max-height:30vh">${esc(text)}</pre>`, 'Post comment')) {
+      const r = await doAct({action: 'comment', repo: d.repo, number: d.number, text});
+      if (r.ok) $('cText').value = '';
+    }
+  };
+  if ($('closeBtn')) $('closeBtn').onclick = async () => {
+    if (await ask(`Close ${d.kind === 'pr' ? 'PR' : 'issue'} #${d.number}?`, `<b>${esc(d.title)}</b><br>${d.kind === 'pr' ? 'The PR is closed without merging. The branch is kept.' : 'You can reopen it on GitHub later.'}`, 'Close', true))
+      doAct({action: 'close', repo: d.repo, number: d.number});
+  };
+  if ($('mergeBtn')) $('mergeBtn').onclick = async () => {
+    const lapi = d.lapi_rule ? `<div class="note" style="margin-top:10px"><b>Lapi rule:</b> run the tests and checks locally before merging this PR.</div>` : '';
+    if (await ask(`Squash and merge PR #${d.number}?`, `<b>${esc(d.title)}</b><br>${esc(d.branch)} → ${esc(d.base)}. All commits are squashed into one, then the branch <code>${esc(d.branch)}</code> is deleted.${lapi}`, 'Squash & merge'))
+      doAct({action: 'merge', repo: d.repo, number: d.number});
+  };
+}
+
+async function doAct(payload) {
+  $('dLive').textContent = 'Working…';
+  const r = await fetch('/api/act', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+  const j = await r.json().catch(() => ({}));
+  await ask(r.ok ? 'Done' : 'Not done', esc(j.message || r.statusText), 'OK');
+  $('dActions').dataset.for = ''; dJson = ''; pollDrawer(); load();
+  return {ok: r.ok};
+}
+
+async function pollDrawer() {
+  if (!cur) return;
+  const mine = cur;
+  try {
+    const d = await (await fetch(`/api/detail?kind=${cur.kind}&repo=${encodeURIComponent(cur.repo)}&id=${encodeURIComponent(cur.id)}`, {cache: 'no-store'})).json();
+    if (cur !== mine) return;
+    const j = JSON.stringify(d);
+    $('dLive').innerHTML = `<span class="dot" style="display:inline-block"></span> live · ${new Date().toLocaleTimeString()}`;
+    if (j !== dJson) { renderDrawer(d); dJson = j; }
+  } catch (e) { $('dLive').textContent = 'could not refresh'; }
+}
+function openDrawer(kind, repo, id) {
+  cur = {kind, repo, id}; dJson = '';
+  $('dActions').dataset.for = ''; $('dActions').innerHTML = '';
+  $('dKicker').textContent = `${repo} · loading…`; $('dTitle').textContent = '';
+  $('dBody').innerHTML = '<span class="muted">Loading…</span>';
+  $('drawer').classList.add('open'); document.body.classList.add('drawer-open');
+  clearInterval(dTimer); pollDrawer();
+  dTimer = setInterval(pollDrawer, kind === 'run' ? 3000 : 6000);
+}
+function closeDrawer() { cur = null; clearInterval(dTimer); $('drawer').classList.remove('open'); document.body.classList.remove('drawer-open'); }
+$('dClose').onclick = closeDrawer;
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && cur && !document.querySelector('dialog[open]')) closeDrawer(); });
+
+// open any dashboard link (and GitHub links to these repos inside the drawer) in the drawer
+const GH_RE = /^https:\/\/github\.com\/Maniatramco\/([^/]+)\/(pull|issues|actions\/runs)\/(\d+)/;
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-kind]');
+  if (el && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openDrawer(el.dataset.kind, el.dataset.repo, el.dataset.id); return; }
+  const a = e.target.closest('#dBody a[href]');
+  if (a) {
+    const m = a.href.match(GH_RE);
+    if (m) { e.preventDefault(); openDrawer(m[2] === 'pull' ? 'pr' : m[2] === 'issues' ? 'issue' : 'run', m[1], m[3]); }
+    else { a.target = '_blank'; a.rel = 'noopener'; }
+  }
+});
+
+// ---- live log ----
+let logRunner = null, logTimer = null, logText = '';
+function fmtLog(lines) {
+  return lines.map(l => {
+    const m = l.match(/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z?\s?(.*)$/) || l.match(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s+(.*)$/);
+    let ts = '', body = l;
+    if (m) { ts = new Date(m[1].replace(' ', 'T') + 'Z').toLocaleTimeString(); body = m[2]; }
+    let cls = '';
+    if (/##\[error\]|error:|Error:|failed|Failed/.test(body)) cls = 'err';
+    else if (/^##\[group\]|Processing step|Starting step|Finishing:/.test(body)) cls = 'grp';
+    body = body.replace(/^##\[(group|endgroup)\]/, '');
+    return (ts ? `<span class="ts">${esc(ts)}  </span>` : '') + `<span class="${cls}">${esc(body)}</span>`;
+  }).join('\n');
+}
+async function pollLog() {
+  if (!logRunner) return;
+  try {
+    const d = await (await fetch('/api/log?runner=' + encodeURIComponent(logRunner), {cache: 'no-store'})).json();
+    const busy = last?.snapshot?.runners.find(r => r.name === logRunner)?.busy;
+    const state = d.source === 'live' ? 'LIVE · updates every 2 s'
+      : d.source === 'last' ? 'Not running a job · steps from the last job on this runner'
+      : d.source === 'off' ? 'WSL is not running' : (d.error || 'No log yet');
+    $('logState').innerHTML = d.source === 'live' ? pill('run', state) : esc(state);
+    const text = (d.lines || []).join('\n');
+    if (text !== logText) {
+      logText = text;
+      const body = $('logBody');
+      body.innerHTML = fmtLog(d.lines || []) || '<span class="ts">(empty)</span>';
+      if ($('logFollow').checked) body.scrollTop = body.scrollHeight;
+    }
+  } catch (e) { $('logState').textContent = 'Could not read log'; }
+}
+function openLog(name) {
+  logRunner = name; logText = '';
+  $('logTitle').textContent = name;
+  $('logBody').textContent = 'Loading…';
+  $('logDlg').showModal();
+  pollLog(); clearInterval(logTimer); logTimer = setInterval(pollLog, 2000);
+}
+function closeLog() { logRunner = null; clearInterval(logTimer); $('logDlg').close(); }
+$('logClose').onclick = closeLog;
+$('logDlg').addEventListener('close', () => { logRunner = null; clearInterval(logTimer); });
+
+load();
+setInterval(() => { load(); }, 3000);
+</script>
+</body>
+</html>
