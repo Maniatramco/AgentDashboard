@@ -226,6 +226,31 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((t["label"], t["tstage"], t["status"], t["claude_now"]), ("Opening PR", 4, "in_progress", True))
         self.assertTrue(t["agent"])
 
+    def test_wsl_args_have_no_empty_or_multiline_values(self):
+        seen = {}
+
+        class P:
+            stdin = type("I", (), {"write": lambda *a: None, "close": lambda *a: None})()
+            stdout = iter([b'{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'])
+            def wait(self): return 0
+            def kill(self): pass
+
+        def fake_popen(cmd, **kw):
+            seen["cmd"], seen["env"] = cmd, kw["env"]
+            return P()
+        real = A.subprocess.Popen
+        A.subprocess.Popen = fake_popen
+        try:
+            j = A._job("little-kitchen", 32, "plan", "T", "x")
+            code, raw = A.wsl_stream(j, "prompt", "tok")
+        finally:
+            A.subprocess.Popen = real
+        args = seen["cmd"][seen["cmd"].index("agent") + 1:]
+        self.assertTrue(all(a and "\n" not in a for a in args), args)
+        self.assertNotIn("AGENT_TOOLS", seen["env"])
+        self.assertIn("Bash(gh issue view:*)", args[-1])
+        self.assertEqual(code, 0)
+
     def test_result_of(self):
         ok, _ = A.result_of(['{"type":"result","subtype":"success","is_error":false,"result":"done"}'])
         self.assertTrue(ok)

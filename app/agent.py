@@ -509,7 +509,7 @@ Reply with `gh {'pr' if j.get('is_pr') else 'issue'} comment {n}`.
 # $1 owner/name, $2 job id, $3 kind, $4 PR number or "" ; prompt on stdin. Tokens in GATE_TOKEN / GH_TOKEN.
 AGENT_SCRIPT = r'''
 set -uo pipefail
-FULL="$1"; JOB="$2"; KIND="$3"; PRN="$4"; MODEL="$5"; TURNS="$6"; REPO="${FULL//\//__}"
+FULL="$1"; JOB="$2"; KIND="$3"; PRN="${4#-}"; MODEL="${5#-}"; TURNS="$6"; REPO="${FULL//\//__}"   # "-" = empty
 ROOT="$HOME/workshop-agent"; SRC="$ROOT/src/$REPO"; WT="$ROOT/wt/$REPO"
 if [ -z "${JAVA_HOME:-}" ]; then
   for d in "$HOME"/actions-runners/*/_work/_tool/Java_Temurin-Hotspot_jdk/21*/x64 /usr/lib/jvm/java-21-openjdk-amd64 /usr/lib/jvm/java-17-openjdk-amd64; do
@@ -548,8 +548,7 @@ CLAUDE=$(command -v claude || echo "npx -y @anthropic-ai/claude-code")
 unset ANTHROPIC_API_KEY
 ARGS=(-p --output-format stream-json --verbose --max-turns "$TURNS")
 [ -n "$MODEL" ] && ARGS+=(--model "$MODEL")
-IFS=$'\n' read -r -d '' -a TOOLS <<< "$AGENT_TOOLS"
-CLAUDE_CODE_OAUTH_TOKEN="$TOK" $CLAUDE "${ARGS[@]}" --allowedTools "${TOOLS[@]}"
+CLAUDE_CODE_OAUTH_TOKEN="$TOK" $CLAUDE "${ARGS[@]}" --allowedTools "$7"
 '''
 
 
@@ -595,13 +594,15 @@ def result_of(lines):
 def wsl_stream(j, prompt, token):
     """Run AGENT_SCRIPT in WSL, writing a timestamped log as it goes. Returns (exit code, raw output lines)."""
     tools = READ_TOOLS if j["kind"] == "plan" else WRITE_TOOLS
-    env_extra = {"GATE_TOKEN": token, "AGENT_TOOLS": "\n".join(tools)}
+    env_extra = {"GATE_TOKEN": token}   # no newlines in env vars: WSLENV can't carry them
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         env_extra["CLAUDE_CODE_OAUTH_TOKEN"] = os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
     env = dict(os.environ, **env_extra)
     env["WSLENV"] = ":".join([os.environ.get("WSLENV", "")] + [f"{k}/u" for k in env_extra]).strip(":")
-    args = [gate.full(j["repo"]), j["id"], j["kind"], str(j["number"]) if j.get("is_pr") else "", j.get("model") or "",
-            str(MAX_TURNS[j["kind"]])]
+    # wsl.exe rejects some arguments (Wsl/Service/E_INVALIDARG): no empty strings, no newlines
+    args = [gate.full(j["repo"]), j["id"], j["kind"], str(j["number"]) if j.get("is_pr") else "-", j.get("model") or "-",
+            str(MAX_TURNS[j["kind"]]), ",".join(tools)]
+    assert all(a and "\n" not in a for a in args)
     raw = []
     p = subprocess.Popen(["wsl.exe", "-d", S.DISTRO, "--exec", "bash", "-c", AGENT_SCRIPT, "agent", *args],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
@@ -664,6 +665,8 @@ def run_job(j, st, token):
         j.update(status="done", result=text[:500])
     else:
         why = ("Claude is not set up on the PC (no Claude token)" if "NO_CLAUDE_TOKEN" in " ".join(errs)
+               else "WSL refused to start the job (" + next((l.strip() for l in raw if "Error code:" in l), "wsl.exe error") + ")"
+               if code in (-1, 4294967295)
                else errs[0] if errs else "timed out" if code == 124
                else "could not check out the repo in WSL" if code in (90, 91, 92)
                else (text[:200] or f"Claude stopped (exit {code})"))
