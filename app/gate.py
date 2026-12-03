@@ -100,6 +100,10 @@ if [ "$MODE" = pr ]; then
   if [ -n "$BAD" ]; then echo "Changed protected files:"; echo "$BAD"; exit 10; fi
   echo ok
 fi
+# heavy builds on the PC take turns (the dashboard installs the queue); Gradle is capped in ~/.gradle
+if [ -f /var/tmp/workshop-build-queue/queue.sh ]; then
+  . /var/tmp/workshop-build-queue/queue.sh; bq_enter "${FULL#*/}" "Merge check ${SHA:0:7}" "gate-${FULL#*/}-${SHA:0:12}"
+fi
 # Mani's own check script on main wins (read from main, so a PR cannot change its own gate)
 if git show "origin/$BASE:.workshop/gate.sh" > /tmp/gate-$REPO.sh 2>/dev/null; then
   step "custom .workshop/gate.sh from $BASE"; bash /tmp/gate-$REPO.sh; exit $?
@@ -208,6 +212,10 @@ def run_ci(repo, sha, mode, base, token):
         return "error", f"Timed out during: {last_step(out)}"
     if code in (90, 91, 92):
         return "error", "Could not check out the commit in WSL"
+    if not re.search(r"^::step:: ", out, re.M) and not re.search(r"^Changed protected files", out, re.M):
+        # nothing of the PR ran yet: WSL, git or the gate itself failed on the PC. Not the PR's fault, so check again later.
+        first = next((ln.strip() for ln in out.splitlines() if ln.strip()), f"exit code {code}")
+        return "error", f"PC problem before the check started (not the PR's fault): {first[:80]}"
     if ENV_PROBLEM.search(out):
         return "error", f"PC setup problem at: {last_step(out)} (not the PR's fault)"
     return "failure", f"Failed at: {last_step(out)}"

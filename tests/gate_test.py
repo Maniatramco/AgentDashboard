@@ -164,6 +164,12 @@ class GateTests(unittest.TestCase):
         self.assertTrue(gate.needs_check("little-kitchen", "abc123", "pr", "t", set()))     # next start retries
         self.assertFalse(gate.needs_check("little-kitchen", "abc123", "pr", "t", {"abc123"}))
 
+    def test_failure_before_any_step_is_pc_problem(self):
+        st, _ = self.run_gate(1, "wsl: The Windows Subsystem for Linux instance has terminated.", "")
+        self.assertEqual(st["ci-ok"]["state"], "error")
+        self.assertIn("PC problem before the check started", st["ci-ok"]["description"])
+        self.assertTrue(gate.needs_check("little-kitchen", "abc123", "pr", "t", set()))
+
     def test_real_failure_not_retried(self):
         self.run_gate(34, "::step:: npm run build\nerror TS2304", "")
         self.assertFalse(gate.needs_check("little-kitchen", "abc123", "pr", "t", set()))

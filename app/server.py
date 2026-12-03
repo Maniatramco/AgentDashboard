@@ -4,6 +4,7 @@ Shows the self-hosted runners in WSL (Ubuntu), their jobs, recent workflow runs 
 GitHub is queried with the Maniatramco account via `gh auth token --user Maniatramco`;
 the token stays in this process's memory and is never sent to the page or written to disk.
 """
+import base64
 import ctypes
 import json
 import re
@@ -16,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("WORKSHOP_PORT") or 8765)   # tests run a throwaway copy on another port
@@ -686,6 +687,8 @@ def act(body):
     repo, n, action = body.get("repo"), body.get("number"), body.get("action")
     if action in ("publish", "promote"):
         return dispatch_release(body, token)
+    if action == "cancel_build":
+        return cancel_build(body, token)
     if action == "create_issue":
         title = (body.get("title") or "").strip()
         kind = body.get("kind") if body.get("kind") in ("Fix", "New feature", "Change") else "Change"
@@ -1069,6 +1072,13 @@ def release_stage(jobs, status, conclusion):
     failed = next((st for st in steps if st.get("conclusion") == "failure"), None)
     if failed:
         return bucket(failed["name"]), failed["name"], True
+    if status == "completed" and conclusion not in (None, "success", "skipped", "neutral"):
+        # cancelled or timed out (e.g. the runner was stopped mid-build): stay on the step it stopped at,
+        # never "Done". Post-job clean-up steps run anyway, so they don't count.
+        real = [st for st in steps if not st["name"].lower().startswith(("post ", "complete", "set up job", "remove the signing"))]
+        stopped = next((st for st in real if st.get("conclusion") in ("cancelled", "timed_out")), None) \
+            or next((st for st in reversed(real) if st.get("status") == "completed" and st.get("conclusion") != "skipped"), None)
+        return (bucket(stopped["name"]) if stopped else 0), (stopped["name"] if stopped else conclusion), True
     if status == "completed":
         return 6, "Done", False
     cur = next((st for st in steps if st.get("status") == "in_progress"), None)
@@ -1092,20 +1102,242 @@ for p in $(pgrep -if 'chrom|playwright'); do
   c=$(readlink /proc/$p/cwd 2>/dev/null)
   case "$c" in */actions-runners/*/_work*) d=${c#*/actions-runners/}; echo "BROWSER ${d%%/*}";; esac
 done
+for f in /var/tmp/workshop-build-queue/*.json; do
+  [ -f "$f" ] || continue
+  pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$f")
+  [ -n "$pid" ] && [ -d "/proc/$pid" ] && echo "QUEUE $(basename "$f") $(tr -d '\n' < "$f")"
+done
 '''
 
 
 def probe_pc():
     """Real-time look inside WSL: which runners run a job right now, and on which Claude / a browser runs."""
-    res = {"busy": set(), "claude": set(), "browser": set()}
+    res = {"busy": set(), "claude": set(), "browser": set(), "queue": set()}
     if not wsl_running():
         return res, False
     code, out = run(["wsl.exe", "-d", DISTRO, "--exec", "bash", "-c", PROBE_SCRIPT], timeout=15)
     for line in out.splitlines():
+        if line.startswith("QUEUE "):
+            res["queue"].add(line[6:].strip())   # "<ticket name> <json>": sorting the strings keeps the queue order
+            continue
         parts = line.strip().split(" ", 1)
         if len(parts) == 2 and parts[0] in ("BUSY", "CLAUDE", "BROWSER"):
             res[{"BUSY": "busy", "CLAUDE": "claude", "BROWSER": "browser"}[parts[0]]].add("mani-pc-" + parts[1])
     return res, True
+
+
+# ---------------------------------------------------------------- build queue (heavy builds one after another)
+QUEUE_DIR = "/var/tmp/workshop-build-queue"
+QUEUE_TOOL = os.path.join(HERE, "build-queue.sh")
+
+
+def build_queue(probe):
+    """The PC's build queue, oldest request first: [{ticket, repo, what, state, requested_at, started_at, run_id, run_url, position}]."""
+    out = []
+    for line in sorted(probe.get("queue") or []):
+        name, _, js = line.partition(" ")
+        try:
+            t = json.loads(js)
+        except ValueError:
+            continue
+        if not re.fullmatch(r"[0-9]{13}-[A-Za-z0-9._-]+\.json", name):
+            continue
+        out.append({"ticket": name[:-5], "repo": t.get("repo"), "what": t.get("what"), "state": t.get("state"),
+                    "requested_at": t.get("requested_at"), "started_at": t.get("started_at"),
+                    "run_id": t.get("run_id"), "run_url": t.get("run_url")})
+    for i, t in enumerate(out):
+        t["position"] = i + 1
+    return out
+
+
+def install_queue_tool():
+    """Put build-queue.sh where the builds find it in WSL (/var/tmp/workshop-build-queue/queue.sh). Safe to repeat."""
+    try:
+        with open(QUEUE_TOOL, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode()
+    except OSError:
+        return False
+    code, _ = run(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "bash", "-c", INSTALL_QUEUE_SCRIPT, "q", QUEUE_DIR, b64, GRADLE_CAP],
+                  timeout=60)
+    return code == 0
+
+
+# Also caps Gradle for every user in WSL: ~/.gradle/gradle.properties wins over each app's own gradle.properties
+# (Flutter's template asks for 8 GB), so an Android build stays near 2-3 GB (Kotlin compiles inside Gradle), and nothing stays in memory after it.
+GRADLE_CAP = """# >>> workshop memory cap (managed by the Workshop dashboard)
+org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m
+org.gradle.daemon=false
+org.gradle.workers.max=2
+kotlin.compiler.execution.strategy=in-process
+# <<< workshop memory cap"""
+
+INSTALL_QUEUE_SCRIPT = r'''
+set -e
+D="$1"
+mkdir -p "$D" && chmod 1777 "$D"
+echo "$2" | base64 -d > "$D/.queue.sh.new" && chmod 755 "$D/.queue.sh.new" && mv -f "$D/.queue.sh.new" "$D/queue.sh"
+CAP="$3"
+for h in /home/* /root; do
+  [ -d "$h" ] || continue
+  u=$(stat -c %U "$h")
+  mkdir -p "$h/.gradle"; f="$h/.gradle/gradle.properties"; touch "$f"
+  sed -i '/^# >>> workshop memory cap/,/^# <<< workshop memory cap/d' "$f"
+  printf '%s\n' "$CAP" >> "$f"
+  chown "$u" "$h/.gradle" "$f" 2>/dev/null || true
+done
+'''
+
+
+# ---------------------------------------------------------------- coordinator: takes in requests, queues them, releases one by one
+# Everything here comes from evidence: GitHub runs (release lane) and the PC's queue tickets. Nothing is guessed.
+_coord_lock = threading.Lock()
+_coord = {"tickets": {}, "logged": set(), "built": {}, "done_ids": set(), "cancelled": set(), "log": [], "done": [], "loaded": False}
+COORD_FILE = os.path.join(HERE, "coordinator.json")
+
+
+def _coord_load():
+    if _coord["loaded"]:
+        return
+    _coord["loaded"] = True
+    try:
+        with open(COORD_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        _coord["log"], _coord["done"] = d.get("log", [])[-60:], d.get("done", [])[-40:]
+        _coord["done_ids"] = {x.get("key") for x in _coord["done"]}
+        _coord["logged"] = set(d.get("logged", []))
+    except (OSError, ValueError):
+        pass
+
+
+def _coord_save():
+    try:
+        with open(COORD_FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"log": _coord["log"][-60:], "done": _coord["done"][-40:], "logged": sorted(_coord["logged"])[-400:]}, f)
+        os.replace(COORD_FILE + ".tmp", COORD_FILE)
+    except OSError:
+        pass
+
+
+def _say(text, at=None, key=None):
+    if key:
+        if key in _coord["logged"]:
+            return False
+        _coord["logged"].add(key)
+    _coord["log"].append({"at": at or datetime.now(timezone.utc).isoformat(), "text": text})
+    _coord["log"] = _coord["log"][-60:]
+    return True
+
+
+def _rel_what(t):
+    w = (t.get("workflow") or "").lower()
+    kind = "Promote" if "promote" in w else "Publish"
+    return f"{kind} ({t['track']})" if t.get("track") else kind
+
+
+def coordinator(tasks, queue):
+    """One view of the pipeline: requests -> queue -> building now -> done. Also a plain-words log of what happened."""
+    rel = [t for t in tasks if t.get("lane") == "release"]
+    with _coord_lock:
+        _coord_load()
+        now = datetime.now(timezone.utc)
+        cur = {q["ticket"]: q for q in queue}
+        in_q = {q["run_id"]: q for q in queue if q.get("run_id")}
+        head = queue[0] if queue else None
+        # requests that GitHub has but that have not reached the queue yet
+        for t in rel:
+            if t["status"] != "completed":
+                where = f"queued #{in_q[t['id']]['position']}" if t["id"] in in_q else "getting a worker ready"
+                _say(f"{t['repo']}: {_rel_what(t)} requested, {where}.", t.get("created_at"), key=f"req-{t['id']}")
+        # queue changes
+        for name, q in cur.items():
+            if name not in _coord["tickets"] and not (q.get("run_id") and f"req-{q['run_id']}" in _coord["logged"] and q["state"] == "building"):
+                _say(f"{q['repo']}: {q['what']} joined the queue at #{q['position']}"
+                     + (f", behind {head['repo']}." if head and head is not q else "."), key=f"join-{name}")
+            if q["state"] == "building":
+                waiting = len(queue) - 1
+                _say(f"Starting {q['repo']}: {q['what']}." + (f" {waiting} waiting." if waiting else ""), key=f"start-{name}")
+        for name, q in list(_coord["tickets"].items()):
+            if name in cur:
+                continue
+            nxt = f" Next: {head['repo']}." if head else ""
+            if name in _coord["cancelled"]:
+                _say(f"Cancelled {q['repo']}: {q['what']}.{nxt}", key=f"end-{name}")
+                _coord["done"].append({"key": f"t-{name}", "repo": q["repo"], "what": q["what"], "at": now.isoformat(),
+                                       "outcome": "cancelled", "detail": "Cancelled from the dashboard", "url": q.get("run_url")})
+                _coord["done_ids"].add(f"t-{name}")
+                if q.get("run_id"):
+                    _coord["done_ids"].add(f"r-{q['run_id']}")
+            elif q.get("run_id"):
+                _coord["built"][q["run_id"]] = now.isoformat()
+                _say(f"{q['repo']}: build finished, sending it to Google Play.{nxt}", key=f"end-{name}")
+            else:
+                _say(f"{q['repo']}: {q['what']} finished.{nxt}", key=f"end-{name}")
+                _coord["done"].append({"key": f"t-{name}", "repo": q["repo"], "what": q["what"], "at": now.isoformat(),
+                                       "outcome": "finished", "detail": "Merge check done (result on the PR)", "url": None})
+                _coord["done_ids"].add(f"t-{name}")
+        _coord["tickets"] = cur
+        _coord["cancelled"] &= set(cur)
+        # finished releases (from GitHub, so success / failure is real)
+        for t in rel:
+            k = f"r-{t['id']}"
+            if t["status"] != "completed" or k in _coord["done_ids"]:
+                continue
+            ok = t.get("conclusion") == "success"
+            outcome = "ok" if ok else ("cancelled" if t.get("conclusion") == "cancelled" and not t.get("error") else "failed")
+            detail = (f"Released to {t['track']}" + (f", versionCode {t['version_code']}" if t.get("version_code") else "")) if ok                 else (t.get("error") or f"Stopped at: {t.get('step')}")
+            _coord["done"].append({"key": k, "repo": t["repo"], "what": _rel_what(t), "at": now.isoformat(),
+                                   "outcome": outcome, "detail": detail, "url": t.get("url")})
+            _coord["done_ids"].add(k)
+            _say(f"{t['repo']}: " + (detail + "." if ok else f"{_rel_what(t)} {'cancelled' if outcome == 'cancelled' else 'failed'}: {detail}."),
+                 key=f"fin-{t['id']}")
+        _coord["done"] = _coord["done"][-40:]
+        requests, finishing = [], []
+        for t in rel:
+            if t["status"] == "completed" or t["id"] in in_q:
+                continue
+            item = {"repo": t["repo"], "what": _rel_what(t), "requested_at": t.get("created_at"), "run_id": t["id"],
+                    "url": t.get("url"), "step": t.get("step"), "rel_stage": t.get("rel_stage")}
+            (finishing if t["id"] in _coord["built"] or (t.get("rel_stage") or 0) >= 4 else requests).append(item)
+        cutoff = (now - timedelta(hours=18)).isoformat()
+        done = [d for d in reversed(_coord["done"]) if d["at"] >= cutoff][:12]
+        out = {"requests": sorted(requests, key=lambda x: x["requested_at"] or ""), "finishing": finishing, "done": done,
+               "log": list(reversed(_coord["log"][-14:]))}
+        _coord_save()
+        return out
+
+
+def cancel_build(body, token):
+    """Cancel one build in the queue: the GitHub run (when it is one) and the ticket on the PC."""
+    ticket = str(body.get("ticket") or "")
+    if not re.fullmatch(r"[0-9]{13}-[A-Za-z0-9._-]+", ticket):
+        return 400, {"message": "Which build?"}
+    repo, run_id = body.get("repo"), body.get("run_id")
+    msg = []
+    if run_id and str(run_id).isdigit() and repo in release_repos():
+        code, res = gh_send("POST", f"repos/{full(repo)}/actions/runs/{int(run_id)}/cancel", token)
+        if code in (202, 204):
+            msg.append("GitHub is stopping the run.")
+        elif code == 409:
+            msg.append("The run had already finished.")
+        else:
+            msg.append("GitHub refused: " + str(res.get("message")))
+    ok = cancel_ticket(ticket)
+    if ok or msg:
+        with _coord_lock:
+            _coord["cancelled"].add(ticket)
+    if ok:
+        msg.append("Taken out of the build queue.")
+    if not msg:
+        return 502, {"message": "Your PC did not answer, so the build was not cancelled."}
+    return 200, {"message": "Cancelled. " + " ".join(msg)}
+
+
+def cancel_ticket(ticket):
+    """Drop <ticket>.cancel next to the ticket in WSL; the waiting or building step sees it within seconds."""
+    if not re.fullmatch(r"[0-9]{13}-[A-Za-z0-9._-]+", ticket or ""):
+        return False
+    code, out = run(["wsl.exe", "-d", DISTRO, "--exec", "bash", f"{QUEUE_DIR}/queue.sh", "cancel", ticket], timeout=20)
+    return code == 0 and "cancelled" in out
 
 
 def active_runner(jobs):
@@ -1410,10 +1642,12 @@ def flows():
             tasks.append(wt)
     tasks.sort(key=lambda t: t["created_at"])
     tasks = group_by_issue(tasks)
+    bq = build_queue(probe)
     runners = [{"name": x["name"], "repo": x["repo"], "status": x["status"],
                 "busy": x["name"] in probe["busy"], "claude": x["name"] in claude_on,
                 "browser": x["name"] in probe["browser"]} for x in snap["runners"]]
     return {"tasks": tasks, "stages": STAGES, "claude_track": CLAUDE_TRACK, "stale_s": STALE_S, "rel_stages": REL_STAGES, "runners": runners, "wsl_up": wsl_up,
+            "build_queue": bq, "coordinator": coordinator(tasks, bq),
             "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
@@ -2068,6 +2302,7 @@ def ensure_runners():
             break
         time.sleep(2)
     run(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "systemctl", "start", "actions.runner.*"], timeout=60)
+    install_queue_tool()
 
 
 def stop_runners():
@@ -2334,6 +2569,7 @@ def main():
         return
     if "--no-ensure" not in sys.argv and not keepalive_pids():
         do_action("start")
+    threading.Thread(target=install_queue_tool, daemon=True).start()   # heavy builds take turns through it
     threading.Thread(target=refresher, daemon=True).start()
     threading.Thread(target=watchdog_loop, daemon=True).start()
     sys.modules.setdefault("server", sys.modules[__name__])   # gate.py's "import server" must get this module, not a 2nd copy

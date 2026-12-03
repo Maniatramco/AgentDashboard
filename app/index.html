@@ -510,6 +510,60 @@
   .lanehead { display: flex; align-items: center; gap: 8px; padding: 2px 20px 0; font-family: var(--font-display); font-weight: 700; font-size: 14px; color: var(--ink-2); }
   .lanehead svg { width: 18px; height: 18px; }
   #relLane { border-top: 1px dashed var(--line-2); margin-top: 4px; padding-top: 12px; }
+  .coord .phead { flex-wrap: wrap; }
+  .cmem { font-size: 12.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
+  .cmem .bar { width: 90px; height: 6px; border-radius: 3px; background: var(--idle-bg); overflow: hidden; display: inline-block; }
+  .cmem .bar i { display: block; height: 100%; background: var(--ok); border-radius: 3px; }
+  .cmem.memhot { color: var(--fail); font-weight: 600; } .cmem.memhot .bar i { background: var(--fail); }
+  .cflow { display: grid; grid-template-columns: minmax(0,1fr) 28px minmax(0,1.15fr) 28px minmax(0,1.35fr) 28px minmax(0,1fr); gap: 0; padding: 14px 20px 6px; align-items: stretch; }
+  .ccol { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .ctitle { font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .ccount { background: var(--idle-bg); color: var(--ink-2); border-radius: 999px; padding: 0 7px; font-size: 11px; letter-spacing: 0; }
+  .cstack { display: flex; flex-direction: column; gap: 8px; min-height: 64px; }
+  .carrow { position: relative; }
+  .carrow i { position: absolute; left: 4px; right: 4px; top: 46px; height: 2px; background: var(--line-2); }
+  .carrow i::after { content: ""; position: absolute; right: -1px; top: -4px; border: 5px solid transparent; border-left-color: var(--line-2); border-right: 0; }
+  .carrow.on i { background: repeating-linear-gradient(90deg, var(--run) 0 6px, transparent 6px 11px); background-size: 22px 2px; animation: flowx .9s linear infinite; }
+  .carrow.on i::after { border-left-color: var(--run); }
+  .ccard { border: 1px solid var(--line); background: var(--raised); border-radius: 12px; padding: 10px 12px; min-width: 0; position: relative; }
+  .ccard .cw { font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .ccard .cw span.t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ccard .cm { font-size: 12px; color: var(--muted); margin-top: 4px; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; }
+  .ccard .cacts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .ccard .num { width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 11.5px; font-weight: 700;
+                background: var(--queue-bg); color: var(--queue); }
+  .ccard.next { border-color: color-mix(in srgb, var(--queue) 45%, var(--line)); }
+  .ccard.now { border: 1.5px solid var(--run); background: color-mix(in srgb, var(--run-bg) 55%, var(--surface)); padding: 14px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--run-bg) 70%, transparent); }
+  .ccard.now .cw { font-size: 15px; }
+  .ccard.now .live { width: 9px; height: 9px; border-radius: 50%; background: var(--run); flex: none; animation: blink 1.4s infinite; }
+  .csteps { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 3px; margin-top: 10px; }
+  .csteps b { height: 5px; border-radius: 3px; background: var(--idle-bg); }
+  .csteps b.done { background: var(--ok); } .csteps b.cur { background: var(--run); animation: blink 1.4s infinite; } .csteps b.fail { background: var(--fail); }
+  .cstep { font-size: 12px; color: var(--run); font-weight: 600; margin-top: 6px; }
+  .cslots { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .cslots i { width: 10px; height: 10px; border-radius: 3px; background: var(--idle-bg); border: 1px solid var(--line-2); }
+  .cslots i.busy { background: var(--run); border-color: var(--run); }
+  .cempty { border: 1.5px dashed var(--line-2); border-radius: 12px; padding: 12px; font-size: 12.5px; color: var(--muted); text-align: center; }
+  .ccard.d { padding: 8px 10px; }
+  .ccard.d .ic { width: 18px; height: 18px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 800; color: #fff; }
+  .ccard.d.ok .ic { background: var(--ok); } .ccard.d.failed .ic { background: var(--fail); } .ccard.d.cancelled .ic, .ccard.d.finished .ic { background: var(--muted); }
+  .ccard.d.failed { border-color: color-mix(in srgb, var(--fail) 40%, var(--line)); }
+  .ccard.d.failed .cm { color: var(--fail); }
+  .ccard.fin .ic { background: var(--run); }
+  .ccard .spinner { width: 12px; height: 12px; border: 2px solid var(--run-bg); border-top-color: var(--run); border-radius: 50%; animation: spin 1s linear infinite; flex: none; }
+  .clog { border-top: 1px solid var(--line); margin-top: 10px; padding: 8px 20px 12px; }
+  .clog summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--ink-2); padding: 4px 0; }
+  .clog ol { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; max-height: 190px; overflow: auto; }
+  .clog li { font-size: 12.5px; color: var(--ink-2); display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; }
+  .clog li time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ccard.d .cw span.t { white-space: normal; }
+  @media (max-width: 900px) {
+    .cflow { grid-template-columns: minmax(0, 1fr); padding: 12px 14px 4px; gap: 4px; }
+    .ccol[data-c="now"] { order: 1; } .ccol[data-c="queue"] { order: 2; } .ccol[data-c="req"] { order: 3; } .ccol[data-c="done"] { order: 4; }
+    .carrow { display: none; }
+    .ccol { margin-bottom: 10px; }
+    .clog { padding: 8px 14px 12px; }
+  }
   .flow.flow3 { grid-template-columns: minmax(0,1fr) 56px minmax(0,1fr) 56px minmax(0,1fr) !important; }
   .gplay-mark { width: 52px; height: 52px; margin: 0 auto 6px; display: block; filter: saturate(.6); transition: filter .5s, transform .5s; }
   .node.hot .gplay-mark { filter: none; animation: markpulse 2.4s ease-in-out infinite; }
@@ -733,6 +787,22 @@
             <span class="sub">Claude wrote a plan. Read it, then approve or ask for changes. Nothing is built until you approve.</span></div>
           <div class="list" id="apList"></div>
         </div>
+        <div class="panel coord" id="coordPanel">
+          <div class="phead"><svg class="i" style="color:var(--run)"><use href="#i-runner"/></svg><h3>Coordinator</h3>
+            <span class="sub">Takes in every build request, keeps them in order, and lets one big build at a time onto your PC.</span>
+            <span class="spacer"></span><span id="cMem" class="cmem"></span></div>
+          <div class="cflow">
+            <div class="ccol" data-c="req"><div class="ctitle">Requests <span class="ccount" id="cReqN"></span></div><div id="cReq" class="cstack"></div></div>
+            <div class="carrow" id="ca1"><i></i></div>
+            <div class="ccol" data-c="queue"><div class="ctitle">Queue <span class="ccount" id="cQueueN"></span></div><div id="cQueue" class="cstack"></div></div>
+            <div class="carrow" id="ca2"><i></i></div>
+            <div class="ccol" data-c="now"><div class="ctitle">Building now</div><div id="cNow" class="cstack"></div></div>
+            <div class="carrow" id="ca3"><i></i></div>
+            <div class="ccol" data-c="done"><div class="ctitle">Done today <span class="ccount" id="cDoneN"></span></div><div id="cDone" class="cstack"></div></div>
+          </div>
+          <details class="clog" id="cLogBox" open><summary>What the coordinator did</summary><ol id="cLog"></ol></details>
+        </div>
+
         <div class="panel hero">
           <div class="phead">
             <h3>Who is working right now</h3>
@@ -1285,6 +1355,7 @@ function renderFlows(f) {
   const runners = (f.runners || []).filter(r => inRepo(r.repo) && !relRunners.has(r.name));
   const working = runners.filter(r => r.busy);
   renderReleaseLane(releases, f);
+  renderCoordinator(f);
   // the Claude lane hides while only releases run; when nothing runs at all it stays as the calm idle picture
   const nothing = !active.length && !releases.length;
   $('claudeLane').classList.toggle('hidden', !active.length);
@@ -1376,6 +1447,94 @@ function renderFlows(f) {
   markNew();
   flowField(claudeNow.length > 0);
 }
+function renderMem() {
+  // memory: what killed the Book build, so it sits next to the queue
+  const pc = last?.snapshot?.pc, w = pc && pc.wsl;
+  if (w && w.ram_total) {
+    const pct = Math.round(100 * w.ram_used / w.ram_total);
+    $('cMem').className = 'cmem' + (pct >= 85 ? ' memhot' : '');
+    $('cMem').title = `Ubuntu (WSL) on your PC: ${(w.ram_used / 1e9).toFixed(1)} of ${(w.ram_total / 1e9).toFixed(1)} GB in use`;
+    $('cMem').innerHTML = `PC memory <span class="bar"><i style="width:${pct}%"></i></span> <b>${pct}%</b>${pct >= 85 ? ' · high' : ''}`;
+  } else $('cMem').innerHTML = '';
+}
+function renderCoordinator(f) {
+  const q = (f.build_queue || []).filter(t => inRepo(t.repo));
+  const c = f.coordinator || {requests: [], finishing: [], done: [], log: []};
+  const req = (c.requests || []).filter(t => inRepo(t.repo)), fin = (c.finishing || []).filter(t => inRepo(t.repo));
+  const done = (c.done || []).filter(t => inRepo(t.repo));
+  const rel = Object.fromEntries((f.tasks || []).filter(t => t.lane === 'release').map(t => [t.id, t]));
+  const sec = (iso) => iso ? Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000)) : null;
+  const since = (iso) => iso ? `<span data-since="${esc(iso)}">${dur(sec(iso))}</span>` : '';
+  const clock = (iso) => iso ? new Date(iso).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : '';
+  const open = (url) => url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener">Open run</a>` : '';
+  const cancel = (t, label) => `<button class="btn sm" data-bq-cancel="${esc(t.ticket)}">${label || 'Cancel'}</button>`;
+  const now = q.find(t => t.state === 'building'), waiting = q.filter(t => t !== now);
+
+  renderMem();
+
+  $('cReqN').textContent = req.length || '';
+  $('cReq').innerHTML = req.length ? req.map(t => `<div class="ccard" data-r="${esc(t.repo)}">
+      <div class="cw">${repo(t.repo)}</div><div class="cm"><span>${esc(t.what)}</span><span>asked ${clock(t.requested_at)}</span></div>
+      <div class="cm">${esc(t.step && t.step !== 'waiting for a worker' ? 'Getting ready: ' + t.step : 'Waiting for a worker')}</div></div>`).join('')
+    : `<div class="cempty">No new requests</div>`;
+
+  $('cQueueN').textContent = waiting.length || '';
+  $('cQueue').innerHTML = waiting.length ? waiting.map((t, i) => `<div class="ccard ${i === 0 ? 'next' : ''}" data-r="${esc(t.repo)}">
+      <div class="cw"><span class="num">${t.position}</span><span class="t">${esc(t.what || 'Build')}</span></div>
+      <div class="cm">${repo(t.repo)}<span>asked ${clock(t.requested_at)}</span><span>waiting ${since(t.requested_at)}</span></div>
+      <div class="cm">${i === 0 ? `Next. Starts when ${esc(now ? now.repo : 'the current build')} finishes.` : `Starts after ${esc(waiting[i - 1].repo)}.`}</div>
+      <div class="cacts">${open(t.run_url)}${cancel(t)}</div></div>`).join('')
+    : `<div class="cempty">${now ? 'Nothing waiting' : 'Empty. A new request starts right away.'}</div>`;
+
+  const runners = (f.runners || []).filter(r => r.status === 'online');
+  const slots = `<div class="cm" style="margin-top:10px">Workers on your PC</div><div class="cslots">${runners.map(r => `<i class="${r.busy ? 'busy' : ''}" title="${esc(r.name)}${r.busy ? ': busy' : ': idle'}"></i>`).join('')}</div>
+    <div class="cm">${runners.filter(r => r.busy).length} busy, ${runners.filter(r => !r.busy).length} idle. Only one big build at a time.</div>`;
+  if (now) {
+    const t = rel[now.run_id], st = f.rel_stages || [];
+    const steps = t && st.length ? `<div class="csteps">${st.map((s_, i) => `<b class="${t.failed && i === t.rel_stage ? 'fail' : i < t.rel_stage ? 'done' : i === t.rel_stage ? 'cur' : ''}" title="${esc(s_)}"></b>`).join('')}</div>
+      <div class="cstep">${esc(t.step || '')}</div>` : '';
+    $('cNow').innerHTML = `<div class="ccard now" data-r="${esc(now.repo)}">
+        <div class="cw"><span class="live"></span><span class="t">${esc(now.what || 'Build')}</span></div>
+        <div class="cm">${repo(now.repo)}<span>building for ${since(now.started_at)}</span><span>asked ${clock(now.requested_at)}</span></div>
+        ${steps}<div class="cacts">${open(now.run_url)}${cancel(now, 'Stop build')}</div>${slots}</div>`;
+  } else $('cNow').innerHTML = `<div class="ccard"><div class="cw"><span class="t">Free</span></div><div class="cm">No big build is running. The next request goes straight in.</div>${slots}</div>`;
+
+  $('cDoneN').textContent = done.length || '';
+  const mark = {ok: '✓', failed: '✕', cancelled: '–', finished: '✓'};
+  $('cDone').innerHTML = fin.map(t => `<div class="ccard d fin" data-r="${esc(t.repo)}"><div class="cw"><span class="spinner"></span><span class="t">${esc(t.repo)}: ${esc(t.what)}</span></div>
+      <div class="cm">Built. Sending it to Google Play…</div></div>`).join('')
+    + (done.length ? done.map(t => `<div class="ccard d ${esc(t.outcome)}" data-r="${esc(t.repo)}" title="${esc(t.detail || '')}">
+      <div class="cw"><span class="ic">${mark[t.outcome] || '•'}</span><span class="t">${esc(t.repo)}: ${esc(t.what)}</span></div>
+      <div class="cm"><span>${esc(t.detail || '')}</span><span>${clock(t.at)}</span>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">log</a>` : ''}</div></div>`).join('')
+      : fin.length ? '' : `<div class="cempty">Nothing finished yet today</div>`);
+
+  const flowing = (a) => $(a);
+  flowing('ca1').classList.toggle('on', req.length > 0);
+  flowing('ca2').classList.toggle('on', waiting.length > 0 || !!now);
+  flowing('ca3').classList.toggle('on', !!now || fin.length > 0);
+  const log = c.log || [];
+  $('cLog').innerHTML = log.length ? log.map(l => `<li><time>${clock(l.at)}</time><span>${esc(l.text)}</span></li>`).join('')
+    : `<li><time></time><span>Nothing yet. Each request, start and finish shows up here.</span></li>`;
+
+  $('coordPanel').querySelectorAll('[data-bq-cancel]').forEach(b => b.onclick = async (ev) => {
+    ev.stopPropagation();
+    const t = q.find(x => x.ticket === b.dataset.bqCancel);
+    if (!t) return;
+    const no = $('askNo'), noText = no.textContent;
+    no.textContent = t.state === 'building' ? 'Keep building' : 'Keep it';
+    const ok = await ask(`${t.state === 'building' ? 'Stop' : 'Cancel'} ${t.repo}: ${t.what || 'this build'}?`,
+      `${t.state === 'building' ? 'The build stops now and nothing is uploaded.' : 'It leaves the queue and never starts building.'} The next build in line goes on. You can start it again later.`,
+      t.state === 'building' ? 'Stop build' : 'Cancel build', true);
+    no.textContent = noText;
+    if (!ok) return;
+    b.disabled = true; b.textContent = 'Cancelling…';
+    const r = await fetch('/api/act', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'},
+      body: JSON.stringify({action: 'cancel_build', ticket: t.ticket, repo: t.repo, run_id: t.run_id})});
+    const j = await r.json().catch(() => ({}));
+    toast(j.message || (r.ok ? 'Cancelled' : r.statusText), !r.ok);
+    window.lastFlowsTxt = ''; load(); loadFlows();
+  });
+}
 function renderReleaseLane(rel, f) {
   rel = [...rel].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));   // newest first
   $('relLane').classList.toggle('hidden', !rel.length);
@@ -1437,7 +1596,7 @@ async function load() {
     const data = await (await fetch('/api/status', {cache: 'no-store'})).json();
     if (window.pageVersion && data.version && data.version !== window.pageVersion) { location.reload(); return; }
     window.pageVersion = window.pageVersion || data.version;
-    render(data); serverOk = true;
+    render(data); serverOk = true; renderMem();
   } catch (e) {
     serverOk = false;
     $('health').className = 'health bad'; $('health').textContent = 'Dashboard server not running';
