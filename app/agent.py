@@ -355,9 +355,29 @@ def _job(repo, n, kind, title, trigger, **kw):
             "title": title, "trigger": trigger, "created": _iso(_now()), "status": "queued", **kw}
 
 
+DEDUPE_S = 120   # the same task again this soon after it finished is a duplicate trigger
+
+
+def duplicate(st, repo, n, kind, explicit=False):
+    """One job per issue and kind: a queued or running one wins; a finished one blocks repeats for DEDUPE_S
+    unless the owner asked again on purpose (/approve, a plan revision)."""
+    now = _now()
+    for j in st["jobs"]:
+        if j["repo"] != repo or j["number"] != n or j["kind"] != kind:
+            continue
+        if j["status"] in ("queued", "running"):
+            return True
+        if not explicit and j.get("ended") and (now - S.parse_time(j["ended"])).total_seconds() < DEDUPE_S:
+            return True
+    return False
+
+
 def enqueue(st, repo, issue, d, trigger):
     if d["phase"] == "none":
         return None
+    with _lock:
+        if duplicate(st, repo, issue["number"], d["phase"], d["revision"] or d["approve_comment"]):
+            return None
     j = _job(repo, issue["number"], d["phase"], issue.get("title", ""), trigger, model=d["model"],
              revision=d["revision"], approve_comment=d["approve_comment"], auto_build=d["auto_build"], reason=d["reason"])
     with _lock:
