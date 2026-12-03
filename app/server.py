@@ -1162,6 +1162,32 @@ def first_error_line(txt):
     return None
 
 
+PLAY_APPS = {  # package and Internal testing link per app (fixed in Play Console)
+    "little-kitchen": ("com.maniatramco.littlekitchen", "https://play.google.com/apps/internaltest/4699449936734206003"),
+    "muddy-paws-spa": ("com.maniatramco.muddypaws", "https://play.google.com/apps/internaltest/4701586315103519279"),
+    "Book": ("com.maniatramco.bookreader", "https://play.google.com/apps/internaltest/4700369064707474650"),
+    "Lapi": ("com.maniatramco.lapi", "https://play.google.com/apps/internaltest/4701458884337905330"),
+}
+
+
+def with_play_links(repo, info):
+    """Every release shows the Internal tester link (works now), the Closed testing link and the Store page,
+    also for runs from before the workflows printed closed_url / store_url."""
+    if repo not in PLAY_APPS or not info or not info.get("version_code"):
+        return info
+    pkg, internal = PLAY_APPS[repo]
+    out = dict(info)
+    link = out.get("tester_link") or ""
+    if "/apps/testing/" in link and not out.get("closed_url"):
+        out["closed_url"] = link
+    if not link or "/apps/testing/" in link:
+        out["tester_link"] = internal
+    if not out.get("closed_url") and any(t in (out.get("track") or "") for t in ("alpha", "beta")):
+        out["closed_url"] = f"https://play.google.com/apps/testing/{pkg}"
+    out["store_url"] = out.get("store_url") or f"https://play.google.com/store/apps/details?id={pkg}"
+    return out
+
+
 def release_info(repo, r, token):
     """versionCode / versionName / track / tester_url / commit printed by the release workflow (parsed once per run)."""
     import re
@@ -1194,7 +1220,7 @@ def release_info(repo, r, token):
                                                                if st.get("conclusion") == "failure"), None)}
             except Exception:  # noqa: BLE001
                 return info   # a failed download is not cached: the next refresh tries again
-    return _release_info[r["id"]]
+    return with_play_links(repo, _release_info[r["id"]])
 
 
 def dispatch_release(body, token):

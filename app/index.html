@@ -991,14 +991,29 @@ function render(data) {
   renderKpis(); renderLists(); renderPC(); renderReleases();
 }
 
-function relLinks(x) {
-  // Only real https links; older alpha runs put the closed-testing link in tester_url, so no "(works now)" there.
-  if (!x) return '';
+const PLAY_APPS = {  // package and Internal testing link per app (fixed in Play Console)
+  'little-kitchen': ['com.maniatramco.littlekitchen', 'https://play.google.com/apps/internaltest/4699449936734206003'],
+  'muddy-paws-spa': ['com.maniatramco.muddypaws', 'https://play.google.com/apps/internaltest/4701586315103519279'],
+  'Book': ['com.maniatramco.bookreader', 'https://play.google.com/apps/internaltest/4700369064707474650'],
+  'Lapi': ['com.maniatramco.lapi', 'https://play.google.com/apps/internaltest/4701458884337905330'],
+};
+function relLinks(x, repoName) {
+  // Every release: Internal tester link (works now), Closed testing link (after Google's review), Store page.
+  // Older runs only printed one link (alpha runs put the closed link there), so fill the rest per app.
+  if (!x || !x.version_code) return '';
   const ok = (u) => typeof u === 'string' && /^https:\/\/\S+$/.test(u);
+  const app = PLAY_APPS[repoName || x.repo];
+  let tester = ok(x.tester_link) ? x.tester_link : null, closed = ok(x.closed_url) ? x.closed_url : null, store = ok(x.store_url) ? x.store_url : null;
+  if (tester && tester.includes('/apps/testing/')) { closed = closed || tester; tester = null; }
+  if (app) {
+    tester = tester || app[1];
+    if (!closed && /alpha|beta/.test(x.track || '')) closed = 'https://play.google.com/apps/testing/' + app[0];
+    store = store || 'https://play.google.com/store/apps/details?id=' + app[0];
+  }
   const out = [];
-  if (ok(x.tester_link)) out.push(`<a href="${esc(x.tester_link)}" target="_blank" rel="noopener">${!x.closed_url && x.track === 'alpha' ? 'Tester link' : 'Tester link (works now)'}</a>`);
-  if (ok(x.closed_url)) out.push(`<a href="${esc(x.closed_url)}" target="_blank" rel="noopener">Closed testing (after review)</a>`);
-  if (ok(x.store_url)) out.push(`<a href="${esc(x.store_url)}" target="_blank" rel="noopener">Store page</a>`);
+  if (tester) out.push(`<a href="${esc(tester)}" target="_blank" rel="noopener">Tester link (works now)</a>`);
+  if (closed) out.push(`<a href="${esc(closed)}" target="_blank" rel="noopener">Closed testing (after review)</a>`);
+  if (store) out.push(`<a href="${esc(store)}" target="_blank" rel="noopener">Store page</a>`);
   return out.join('');
 }
 function reviewPill(x) {
@@ -1022,7 +1037,7 @@ function renderReleases() {
       <div class="vc">${verLine}</div>
       ${shown && (shown.version_name || shown.track) ? `<div class="sub">${shown.version_name ? 'Version ' + esc(shown.version_name) : ''}${shown.version_name && shown.track ? ' · ' : ''}${shown.track ? 'Track: ' + (shown.track === 'alpha' ? 'internal + alpha' : esc(shown.track)) : ''}</div>` : ''}
       <div class="sub">Main now: <b>${esc(r.main_title || '')}</b> (${esc((r.main_sha || '').slice(0, 7))})</div>
-      ${relLinks(shown) ? `<div class="rellinks">${relLinks(shown)}</div>` : ''}
+      ${relLinks(shown, r.repo) ? `<div class="rellinks">${relLinks(shown, r.repo)}</div>` : ''}
       ${reviewPill(shown) ? `<div>${reviewPill(shown)}</div>` : ''}
       <div class="sub">${x ? when(x.updated_at || x.created_at) : ''}${x ? ` · <a href="#" data-kind="run" data-repo="${esc(r.repo)}" data-id="${x.id}">View last run</a>` : ''}</div>
       <div class="acts">
@@ -1248,7 +1263,7 @@ function renderReleaseLane(rel, f) {
   $('relPlay').className = 'node big ' + playState;
   $('relPlay').innerHTML = `<svg class="gplay-mark" viewBox="0 0 100 100"><use href="#i-gplay"/></svg>` + (done && t.conclusion === 'success'
     ? `<div class="nt">Released${t.track ? ' to ' + esc(t.track) : ''}</div><div class="ns">${t.version_code ? 'versionCode ' + esc(t.version_code) : ''}${t.version_name ? ' · ' + esc(t.version_name) : ''}</div>
-       ${relLinks(t) ? `<div class="rellinks" style="justify-content:center">${relLinks(t)}</div>` : ''}${reviewPill(t) ? `<div style="margin-top:4px">${reviewPill(t)}</div>` : ''}`
+       ${relLinks(t, t.repo) ? `<div class="rellinks" style="justify-content:center">${relLinks(t, t.repo)}</div>` : ''}${reviewPill(t) ? `<div style="margin-top:4px">${reviewPill(t)}</div>` : ''}`
     : done ? `<div class="nt">Not uploaded</div><div class="ns" style="color:var(--fail)">${esc(t.error || 'The release stopped before Google Play.')}</div>`
     : t.rel_stage >= 4 ? `<div class="nt">Uploading to Google Play</div><div class="ns">${esc(t.step)}</div>` : `<div class="nt">Google Play</div><div class="ns">waiting for the signed bundle</div>`);
   const e = (id, on, txt) => { $(id).classList.toggle('on', on); $(id + 'l').textContent = on ? txt : ''; };
