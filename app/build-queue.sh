@@ -58,9 +58,9 @@ bq_enter() { # repo what [id] [requested_epoch_ms]
     local created
     created=$(curl -fsS --max-time 10 -H "Authorization: Bearer $GITHUB_TOKEN" \
       "${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/actions/runs/$BQ_RUN_ID" 2>/dev/null \
-      | sed -n 's/^ *"created_at": *"\([^"]*\)".*/\1/p' | head -1)
-    [ -n "$created" ] && ms=$(( $(date -d "$created" +%s 2>/dev/null || echo 0) * 1000 ))
-    [ "$ms" = 0 ] && ms=""
+      | grep -o '"created_at": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/') || created=""
+    [ -n "$created" ] && ms=$(( $(date -d "$created" +%s 2>/dev/null || echo 0) * 1000 )) || true
+    [ "$ms" = 0 ] && ms="" || true
   fi
   [ -z "$ms" ] && ms=$(date +%s%3N)
   BQ_REQ_ISO=$(date -u -d "@$((ms / 1000))" +%Y-%m-%dT%H:%M:%SZ)
