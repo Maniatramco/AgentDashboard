@@ -1,11 +1,25 @@
 [
   {
-    "relation": ["delegate_permission/common.handle_all_urls"],
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
     "target": {
       "namespace": "android_app",
       "package_name": "com.maniatramco.workshop",
       "sha256_cert_fingerprints": [
         "4E:F9:FA:46:E4:B5:72:96:99:E0:B6:54:2F:9D:2E:73:46:95:CB:6C:5F:7C:D9:11:B8:9F:D7:1E:3A:00:76:1A",
+        "59:55:85:1A:7A:55:43:C0:B8:F2:61:8B:B3:19:72:75:C1:0B:B7:C6:F3:CE:A8:1F:91:7C:CC:85:2F:3F:94:45"
+      ]
+    }
+  },
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.maniatramco.workshopagent",
+      "sha256_cert_fingerprints": [
         "59:55:85:1A:7A:55:43:C0:B8:F2:61:8B:B3:19:72:75:C1:0B:B7:C6:F3:CE:A8:1F:91:7C:CC:85:2F:3F:94:45"
       ]
     }
