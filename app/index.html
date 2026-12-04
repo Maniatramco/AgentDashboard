@@ -1309,7 +1309,9 @@ function renderLists() {
       <div class="c-svc sub">${r.service === 'Running' ? 'Service running' : 'Service stopped'}</div>
       <div class="c-job sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${job ? `${esc(job.workflow)}${job.link ? ' · ' + esc(job.link.kind) + ' #' + job.link.number : ''}` : '—'}</div>
       <div class="c-for sub num">${job ? dur(job.running_s) : ''}</div>
-      <div><button class="btn sm" data-log="${esc(r.name)}">${isBusy ? 'Live log' : 'Last log'}</button></div></div>`;
+      <div style="display:flex;gap:6px"><button class="btn sm" data-log="${esc(r.name)}">${isBusy ? 'Live log' : 'Last log'}</button>${r.service === 'Running' || r.status === 'online'
+        ? `<button class="btn sm danger" data-runner-op="stop" data-name="${esc(r.name)}">Stop</button>`
+        : `<button class="btn sm good" data-runner-op="start" data-name="${esc(r.name)}">Start</button>`}</div></div>`;
   }).join('');
   if (selIdx >= 0) markSel();
 }
@@ -1894,8 +1896,18 @@ function closeDrawer() { cur = null; clearInterval(dTimer); $('drawer').classLis
 $('dClose').onclick = closeDrawer;
 
 const GH_RE = /^https:\/\/github\.com\/Maniatramco\/([^/]+)\/(pull|issues|actions\/runs)\/(\d+)/;
+async function runnerOp(name, op) {
+  if (op === 'stop' && !await ask(`Stop ${name}?`, `A job running on <b>${esc(name)}</b> right now will be cut off. The other runners keep going.`, 'Stop runner', true)) return;
+  const r = await fetch('/api/act', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'runner', name, op})});
+  const j = await r.json().catch(() => ({}));
+  toast(j.message || (r.ok ? 'Done' : r.statusText), !r.ok);
+  setTimeout(load, 300);
+}
 document.addEventListener('click', e => {
   if (e.target.closest('[data-log]')) { openLog(e.target.closest('[data-log]').dataset.log); return; }
+  const ro = e.target.closest('[data-runner-op]');
+  if (ro) { e.stopPropagation(); runnerOp(ro.dataset.name, ro.dataset.runnerOp); return; }
   const el = e.target.closest('[data-kind]');
   if (el && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openDrawer(el.dataset.kind, el.dataset.repo, el.dataset.id); return; }
   const rc = e.target.closest('[data-runner]');
