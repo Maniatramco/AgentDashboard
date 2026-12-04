@@ -691,6 +691,11 @@ def act(body):
         return cancel_build(body, token)
     if action == "runner":
         return runner_service(body.get("name"), body.get("op"))
+    if action == "update_now":
+        import autoupdate
+        if os.name != "nt":
+            return 409, {"ok": False, "message": "Only the PC updates itself."}
+        return 200, {"ok": True, "message": autoupdate.update_now()}
     if action == "create_issue":
         title = (body.get("title") or "").strip()
         kind = body.get("kind") if body.get("kind") in ("Fix", "New feature", "Change") else "Change"
@@ -2473,6 +2478,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/agent":
             import agent
             return self._send(200, agent.status())
+        if self.path == "/api/updates":
+            import autoupdate
+            return self._send(200, autoupdate.status())
         if self.path == "/api/flows":
             try:
                 return self._send(200, flows())

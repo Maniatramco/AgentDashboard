@@ -8,6 +8,8 @@ Runs inside the PC dashboard (server.py, Windows only), every few minutes:
      backs up the current copy (dashboard-backup-<time>), copies app/* and pc/pc_agent.py in, restarts the
      cloud link (pc_agent.py) and itself.
 Updates wait until the PC is idle: no merge-gate check, no Claude job and an empty build queue.
+status() tells the dashboard and the Workshop Agent app what runs now, what main has and what's new;
+update_now() checks right away (and every 30 s while the PC is busy) instead of waiting for the next 5-minute turn.
 Log: autoupdate.log next to server.py.
 """
 import base64
@@ -38,7 +40,9 @@ LOG = os.path.join(HERE, "autoupdate.log")
 EVERY = 300
 NO_WINDOW = getattr(S, "NO_WINDOW", 0) if os.name == "nt" else 0
 DETACHED = getattr(S, "DETACHED", 0) if os.name == "nt" else 0
-state = {"last": None, "dashboard": None, "agent": None, "error": None}
+state = {"last": None, "dashboard": None, "agent": None, "error": None, "requested": None, "updating": None}
+kick = threading.Event()              # set by update_now(): check now instead of after EVERY seconds
+RETRY = 30                            # while an asked-for update waits for the PC to be idle
 
 
 def log(msg):
@@ -66,27 +70,32 @@ def spawn(args, cwd, out=None):
                             creationflags=NO_WINDOW | DETACHED, close_fds=True)
 
 
-def idle():
-    """True when nothing would be cut off by a restart: no gate check, no Claude job, empty build queue."""
+def busy_reason():
+    """Why an update would cut something off right now, or None when the PC is idle."""
     try:
         import gate
         if gate.state.get("current"):
-            return False
+            return "the merge gate is checking a pull request"
     except Exception:  # noqa: BLE001
         pass
     try:
         import agent
         if agent.state.get("current"):
-            return False
+            return "Claude is working on a task"
     except Exception:  # noqa: BLE001
         pass
     try:
         probe, _ = S.probe_pc()
         if probe.get("queue"):
-            return False
+            return "a build is in the build queue"
     except Exception:  # noqa: BLE001
         pass
-    return True
+    return None
+
+
+def idle():
+    """True when nothing would be cut off by a restart: no gate check, no Claude job, empty build queue."""
+    return busy_reason() is None
 
 
 def main_sha(repo, token):
@@ -131,6 +140,60 @@ def git(args, token, timeout=300):
 def cargo():
     c = os.path.join(os.path.expanduser("~"), ".cargo", "bin", "cargo.exe")
     return c if os.path.exists(c) else "cargo"
+
+
+def agent_have(token):
+    code, have = git(["rev-parse", "HEAD"], token, 30)
+    return have.strip() if code == 0 else ""
+
+
+def dashboard_have():
+    try:
+        with open(MARK, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def whats_new(repo, have, want, token):
+    """First lines of the commits main has that this PC doesn't run yet (newest first, at most 10)."""
+    if not have or not want or have == want:
+        return []
+    try:
+        cmp = S.gh_get(f"repos/{repo}/compare/{have}...{want}", token)
+        msgs = [c["commit"]["message"].split("\n", 1)[0] for c in cmp.get("commits", [])]
+        return list(reversed(msgs))[:10]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def status():
+    """What the PC runs, what main has, and what an update would bring. Asks GitHub, so a few seconds at most."""
+    token = S.token_cached()
+    out = {"busy": busy_reason(), "requested": bool(state["requested"]), "updating": state["updating"],
+           "last": state["last"], "error": state["error"], "parts": []}
+    for name, repo, have in (("Workshop Agent", AGENT_REPO, agent_have(token) if token else ""),
+                             ("Dashboard", DASH_REPO, dashboard_have())):
+        want = ""
+        if token:
+            try:
+                want = main_sha(repo, token)
+            except Exception as e:  # noqa: BLE001
+                out["error"] = f"Couldn't ask GitHub: {e}"
+        out["parts"].append({"name": name, "repo": repo, "running": have[:7], "latest": want[:7],
+                             "update": bool(have and want and have != want),
+                             "new": whats_new(repo, have, want, token) if token else []})
+    out["available"] = any(p["update"] for p in out["parts"])
+    return out
+
+
+def update_now():
+    """Check and update as soon as the PC is idle, without waiting for the next 5-minute turn."""
+    state["requested"] = time.time()
+    kick.set()
+    reason = busy_reason()
+    return (f"Updating as soon as the PC is free ({reason})." if reason
+            else "Checking for updates now. The app reloads by itself when it's done.")
 
 
 def update_agent(token):
@@ -247,7 +310,10 @@ def tick():
         return
     if not idle():
         return
+    state["requested"] = None         # the PC is free: this turn does what was asked
+    state["error"] = None
     for step in (update_agent, update_dashboard):
+        state["updating"] = "Workshop Agent" if step is update_agent else "Dashboard"
         try:
             msg = step(token)
             if msg:
@@ -255,6 +321,8 @@ def tick():
         except Exception as e:  # noqa: BLE001
             state["error"] = f"{step.__name__}: {e}"
             log(state["error"])
+        finally:
+            state["updating"] = None
 
 
 def loop():
@@ -264,7 +332,8 @@ def loop():
             tick()
         except Exception as e:  # noqa: BLE001
             log(f"tick: {e}")
-        time.sleep(EVERY)
+        kick.wait(RETRY if state["requested"] else EVERY)
+        kick.clear()
 
 
 def start():
