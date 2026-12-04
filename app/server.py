@@ -689,6 +689,8 @@ def act(body):
         return dispatch_release(body, token)
     if action == "cancel_build":
         return cancel_build(body, token)
+    if action == "runner":
+        return runner_service(body.get("name"), body.get("op"))
     if action == "create_issue":
         title = (body.get("title") or "").strip()
         kind = body.get("kind") if body.get("kind") in ("Fix", "New feature", "Change") else "Change"
@@ -2292,8 +2294,8 @@ def runner_log(name, lines=400):
 
 
 # ---------------------------------------------------------------- start / stop
-def ensure_runners():
-    """Start WSL hidden (once) and the runner services. Safe to call when already running."""
+def ensure_wsl():
+    """Start WSL hidden (once) and wait until it answers. Safe to call when already running."""
     if not keepalive_pids():
         subprocess.Popen(["wsl.exe", "-d", DISTRO, "--exec", "sleep", "infinity"],
                          creationflags=NO_WINDOW | DETACHED, close_fds=True,
@@ -2302,8 +2304,53 @@ def ensure_runners():
         if run(["wsl.exe", "-d", DISTRO, "--exec", "true"], timeout=15)[0] == 0:
             break
         time.sleep(2)
+
+
+def ensure_runners():
+    """Start WSL hidden (once) and the runner services. Safe to call when already running."""
+    ensure_wsl()
     run(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "systemctl", "start", "actions.runner.*"], timeout=60)
     install_queue_tool()
+
+
+# one runner's systemd service; $1 = runner name, $2 = start|stop
+RUNNER_UNIT_SCRIPT = (
+    'for u in /etc/systemd/system/actions.runner.*."$1".service; do '
+    '[ -e "$u" ] || { echo "no service for $1"; exit 3; }; systemctl "$2" "$(basename "$u")"; exit $?; done'
+)
+
+
+def runner_service(name, op):
+    """Start or stop one runner. Starting brings Ubuntu up first if it is stopped."""
+    with state_lock:
+        known = {r["name"] for r in ((state.get("snapshot") or {}).get("runners") or [])}
+        busy = state["action"]
+    if op not in ("start", "stop") or not isinstance(name, str) or name not in known:
+        return 400, {"ok": False, "message": "Pick a runner and Start or Stop."}
+    if busy:
+        return 409, {"ok": False, "message": "Wait: the runners are already starting or stopping."}
+    if op == "stop" and not wsl_running():
+        return 200, {"ok": True, "message": f"{name} is already stopped (Ubuntu is off)."}
+
+    def work():
+        try:
+            if op == "start":
+                ensure_wsl()
+            run(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "bash", "-c", RUNNER_UNIT_SCRIPT, "unit", name, op],
+                timeout=90)
+            for _ in range(20):          # GitHub takes a few seconds to show the change
+                snap = build_snapshot()
+                with state_lock:
+                    state["snapshot"] = snap
+                rn = next((r for r in snap["runners"] if r["name"] == name), None)
+                if not rn or rn["status"] == ("online" if op == "start" else "offline"):
+                    break
+                time.sleep(3)
+        finally:
+            wake.set()
+
+    threading.Thread(target=work, daemon=True).start()
+    return 200, {"ok": True, "message": f"{'Starting' if op == 'start' else 'Stopping'} {name}."}
 
 
 def stop_runners():
