@@ -117,5 +117,43 @@ class Agent(unittest.TestCase):
         self.assertEqual(stopped, [])
 
 
+class Updates(unittest.TestCase):
+    """What the app's Check for updates shows, and Update now."""
+    def setUp(self):
+        self.saved = {k: getattr(U, k) for k in ("agent_have", "dashboard_have", "main_sha", "busy_reason", "whats_new")}
+        self.saved_tok = S.token_cached
+        S.token_cached = lambda: "tok"
+        U.agent_have = lambda tok: "a" * 40
+        U.dashboard_have = lambda: "d" * 40
+        U.main_sha = lambda repo, tok: ("b" * 40) if repo == U.AGENT_REPO else ("d" * 40)
+        U.whats_new = lambda repo, have, want, tok: ["Add a Runners screen"] if have != want else []
+        U.busy_reason = lambda: None
+        U.state["requested"] = None
+        U.kick.clear()
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(U, k, v)
+        S.token_cached = self.saved_tok
+        U.state["requested"] = None
+        U.kick.clear()
+
+    def test_status_shows_what_is_new(self):
+        st = U.status()
+        self.assertTrue(st["available"])
+        agent, dash = st["parts"]
+        self.assertEqual((agent["running"], agent["latest"], agent["update"]), ("aaaaaaa", "bbbbbbb", True))
+        self.assertEqual(agent["new"], ["Add a Runners screen"])
+        self.assertFalse(dash["update"])
+        self.assertEqual(dash["new"], [])
+
+    def test_update_now_wakes_the_loop_and_says_why_it_waits(self):
+        self.assertIn("now", U.update_now())
+        self.assertTrue(U.kick.is_set())
+        self.assertTrue(U.status()["requested"])
+        U.busy_reason = lambda: "Claude is working on a task"
+        self.assertIn("Claude is working on a task", U.update_now())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
