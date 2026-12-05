@@ -427,7 +427,7 @@ def token_cached():
     return _tok["v"]
 
 
-GATE_CONTEXTS = ("ci-ok", "ai-review")   # see gate.py
+GATE_CONTEXTS = ("ci-ok", "ai-review", "screenshots")   # see gate.py
 
 
 def checks_summary(repo, sha, token):
@@ -466,7 +466,9 @@ def pr_summary(repo, n, token):
     # merge gate failed or errored on this commit: the dashboard offers Re-check
     pr["_gate_bad"] = any(c["name"] in GATE_CONTEXTS and c.get("conclusion") == "failure" for c in checks)
     comments = gh_get(f"repos/{full(repo)}/issues/{n}/comments?per_page=100", token)
-    shots = any("pr-screenshots" in (c.get("body") or "") for c in comments)
+    # screenshots: the gate's screenshots check passed (real images, shown in the PR), or a screenshots comment
+    shots = any(c["name"] == "screenshots" and c.get("conclusion") == "success" for c in checks) or \
+        any("pr-screenshots" in (c.get("body") or "") for c in comments)
     return pr, cstate, shots, len(comments)
 
 
@@ -478,7 +480,7 @@ def merge_block_reason(pr, cstate):
     if pr.get("draft"):
         return "This PR is a draft."
     if cstate == "failing":
-        return "Checks are failing (merge gate: build, tests or Claude review)."
+        return "Checks are failing (merge gate: screenshots, build, tests or Claude review)."
     if cstate == "running":
         return "Checks are still running (or the PC has not checked this commit yet)."
     if cstate != "passing":
@@ -771,7 +773,7 @@ def act(body):
         import gate
         pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
         gate.recheck(repo, pr["head"]["sha"], token)
-        return 200, {"message": "The PC will check this PR again (build, tests and Claude review)."}
+        return 200, {"message": "The PC will check this PR again (screenshots, build, tests and Claude review)."}
     if action == "merge":
         pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
         cstate, _ = checks_summary(repo, pr["head"]["sha"], token)
