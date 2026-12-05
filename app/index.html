@@ -1263,7 +1263,7 @@ function prRow(i, compact) {
     <div>${checksPill(i.checks)}</div>
     <div class="c-shots">${i.screenshots ? pill('ok', 'Screenshots', false) : pill('idle', 'No screenshots', true)}</div>
     <div class="c-age">${status}</div>
-    <div>${i.gate_bad ? `<button class="btn sm" data-recheck="${esc(i.repo)}#${i.number}" title="Run the merge gate (build, tests, Claude review) again on this commit">Re-check</button> ` : ''}<button class="btn sm primary" data-kind="pr" data-repo="${esc(i.repo)}" data-id="${i.number}">Review</button></div></div>`;
+    <div>${i.gate_bad ? `<button class="btn sm" data-recheck="${esc(i.repo)}#${i.number}" title="Run the merge gate (screenshots, build, tests, Claude review) again on this commit">Re-check</button> ` : ''}<button class="btn sm primary" data-kind="pr" data-repo="${esc(i.repo)}" data-id="${i.number}">Review</button></div></div>`;
 }
 function renderLists() {
   repoChips();
@@ -1828,7 +1828,7 @@ function renderActions(d) {
       <span class="spacer"></span>
       ${d.kind === 'issue' && open ? `<button class="btn sm" id="startClaudeBtn" title="Adds the claude label so Claude starts on this issue">${icon('spark')}Start Claude</button>` : ''}
       ${open ? `<button class="btn sm danger" id="closeBtn">Close ${d.kind === 'pr' ? 'pull request' : 'issue'}</button>` : ''}
-      ${d.kind === 'pr' && open && (d.checks || []).some(c => ['ci-ok', 'ai-review'].includes(c.name) && c.conclusion === 'failure') ? `<button class="btn sm" data-recheck="${esc(d.repo)}#${d.number}" title="Run the merge gate (build, tests, Claude review) again on this commit">Re-check</button>` : ''}
+      ${d.kind === 'pr' && open && (d.checks || []).some(c => ['ci-ok', 'ai-review', 'screenshots'].includes(c.name) && c.conclusion === 'failure') ? `<button class="btn sm" data-recheck="${esc(d.repo)}#${d.number}" title="Run the merge gate (screenshots, build, tests, Claude review) again on this commit">Re-check</button>` : ''}
       ${d.kind === 'pr' && open ? `<button class="btn primary" id="mergeBtn" ${d.block ? 'disabled' : ''} title="Shortcut: M">Squash and merge</button>` : ''}
     </div>`;
   $('cBtn').onclick = async () => {

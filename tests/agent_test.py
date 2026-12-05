@@ -257,5 +257,100 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(A.result_of(["Error: not logged in"])[0])
 
 
+class OutcomeTests(unittest.TestCase):
+    """A job's end state comes from what GitHub shows, and a usage limit pauses instead of failing."""
+    def setUp(self):
+        self.gh = FakeGH()
+        self.prs, self.issue_comments, self.statuses = [], [], []
+        base_get = self.gh.get
+
+        def get(path, token, accept=None):
+            if "/pulls?state=open" in path:
+                return self.prs
+            if "/issues/" in path and "/comments" in path:
+                return self.issue_comments
+            return base_get(path, token, accept)
+        S.gh_get, S.gh_send = get, self.gh.send
+        S.ensure_label = lambda *a: None
+        self.tmp = tempfile.mkdtemp()
+        A.STATE_FILE = os.path.join(self.tmp, "state.json")
+        A.LOG_DIR = os.path.join(self.tmp, "logs")
+        A._st["st"] = None
+        self.st = A.load()
+        gate.post_status = lambda repo, sha, ctx, st, desc, token: self.statuses.append((ctx, st, desc))
+        self.shots = ("success", "2 screenshots checked (1 before), 2 shown in the PR")
+        gate.run_shots = lambda repo, n, sha, token: self.shots
+
+    def build(self, claude_says='{"type":"result","subtype":"success","is_error":false,"result":"PR opened"}', code=0):
+        j = A._job("little-kitchen", 43, "build", "Show build number", "approved")
+        j["started"] = iso(NOW - timedelta(minutes=5))
+        self.st["jobs"].append(j)
+        A.wsl_stream = lambda job, prompt, token: (code, [claude_says])
+        A.run_job(j, self.st, "t")
+        return j
+
+    def comments_posted(self):
+        return [b["body"] for m, p, b in self.gh.sent if p.endswith("/comments") and b]
+
+    def pr(self):
+        return {"number": 44, "title": "Show build number", "head": {"ref": "claude/issue-43", "sha": "s44"},
+                "body": "Fixes #43", "user": {"login": "Maniatramco"}, "html_url": "https://github.com/x/pull/44"}
+
+    def test_build_with_pr_is_done_and_screenshots_checked_at_once(self):
+        self.prs = [self.pr()]
+        j = self.build()
+        self.assertEqual(j["status"], "done")
+        self.assertEqual((j["pr"], j["outcome"]), (44, "PR #44 opened"))
+        self.assertEqual(self.statuses[0][:2], ("screenshots", "success"))
+        self.assertFalse(any(x["kind"] == "mention" for x in self.st["jobs"]))
+
+    def test_build_without_pr_is_failed_not_done(self):
+        j = self.build()
+        self.assertEqual(j["status"], "failed")
+        self.assertIn("no pull request", j["error"])
+        self.assertTrue(any("ended without a pull request" in c for c in self.comments_posted()))
+
+    def test_build_that_asked_a_question_is_done_with_that_outcome(self):
+        self.issue_comments = [{"body": "Which screen do you mean, Settings or Home?\n" + A.MARK, "created_at": iso(NOW)}]
+        j = self.build()
+        self.assertEqual(j["status"], "done")
+        self.assertIn("asked for details", j["outcome"])
+
+    def test_missing_screenshots_ask_claude_once(self):
+        self.prs = [self.pr()]
+        self.shots = ("failure", "Screens changed (2 files) but the PR has no screenshots in .github/pr-screenshots/")
+        self.build()
+        follow = [x for x in self.st["jobs"] if x["kind"] == "mention"]
+        self.assertEqual(len(follow), 1)
+        self.assertTrue(follow[0]["is_pr"] and follow[0]["auto_shots"] and follow[0]["number"] == 44)
+        self.assertIn("Do not change the app code", follow[0]["comment"])
+        self.build()                       # a second build of the same issue does not ask again
+        self.assertEqual(len([x for x in self.st["jobs"] if x["kind"] == "mention"]), 1)
+
+    def test_usage_limit_pauses_and_resumes_by_itself(self):
+        msg = '{"type":"result","subtype":"success","is_error":true,"result":"You\'ve hit your 5-hour limit \u00b7 resets 6:20pm (UTC)"}'
+        j = self.build(msg, code=1)
+        self.assertEqual(j["status"], "queued")
+        self.assertIn("resumes by itself", j["waiting"])
+        self.assertTrue(any(c.startswith("Paused") for c in self.comments_posted()))
+        self.assertFalse(any("couldn't finish" in c for c in self.comments_posted()))
+        self.assertIsNone(A.next_job(self.st))          # not before the reset
+        j["not_before"] = iso(NOW - timedelta(seconds=1))
+        self.assertIs(A.next_job(self.st), j)           # then it runs again
+        j["not_before"] = iso(NOW + timedelta(hours=1))
+        A._st["st"] = self.st
+        t = [t for t in A.live_tasks() if t["issue"] == 43][0]
+        self.assertEqual(t["label"], "Paused")
+        n_paused = sum(1 for c in self.comments_posted() if c.startswith("Paused"))
+        A.wsl_stream = lambda job, prompt, token: (1, [msg])
+        A.run_job(j, self.st, "t")                       # hits the limit again: no second comment
+        self.assertEqual(sum(1 for c in self.comments_posted() if c.startswith("Paused")), n_paused)
+
+    def test_real_failure_still_fails(self):
+        j = self.build('{"type":"result","subtype":"error_max_turns","is_error":true,"result":""}', code=1)
+        self.assertEqual(j["status"], "failed")
+        self.assertTrue(any("couldn't finish" in c for c in self.comments_posted()))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

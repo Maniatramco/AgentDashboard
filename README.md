@@ -32,7 +32,7 @@ Your PC: pc_agent.py (hidden, starts at logon) ──HTTPS───────�
 | `app/` | The dashboard. `server.py` + `index.html` are the same files the PC runs. `versions/` holds the switchable designs (top bar **Version**). `cloud_app.py` wraps `server.py` for the cloud: GitHub sign-in, PC data from the agent. |
 | `pc/` | `pc_agent.py` (links the PC to the cloud site), `Setup Workshop Cloud.bat` + `Setup-Cloud.ps1` (one-time setup), `StartCloudAgent.vbs` (starts the agent hidden). |
 | `deploy/` | How the VM is built: `create-vm.sh` (run in OCI Cloud Shell), `user-data.sh` (first-boot setup), `deploy.py` (receives deploys). |
-| `tests/` | `e2e.js`: headless end-to-end check of the dashboard page. |
+| `tests/` | Unit tests (no network, no WSL): `python3 tests/gate_test.py`, `agent_test.py`, `queue_test.py`, `autoupdate_test.py`, `test_context.py`, `test_stages.py` (replays recorded real logs from `tests/fixtures/`). `e2e.js`: headless end-to-end check of the dashboard page on the PC. |
 | `.github/workflows/deploy.yml` | Auto-deploy to the VM on merge to `main`. |
 
 ## Changing the design (UX/UI)
@@ -53,7 +53,10 @@ Only changes under `app/` (or the workflow itself) trigger a deploy; README and 
 The dashboard only merges a PR when two checks are green on the PR's current commit. Both run on Mani's PC in WSL (`app/gate.py`, started by `server.py`), not in GitHub Actions:
 
 - **ci-ok**: checks out the commit in `~/workshop-gate` and runs the app's build and tests. Capacitor apps: npm ci, lint/typecheck/test if present, build, `cap sync android`, `gradlew assembleDebug`. Flutter: pub get, analyze, test, `build apk --debug`. It fails if the PR changes signing files or `.workshop/`. A repo can have its own recipe in `.workshop/gate.sh`, read from main so a PR can't change its own gate.
-- **ai-review**: Claude Code (`claude -p`, read-only tools) reviews the diff and returns a pass/block verdict. It blocks on any verified critical or high issue, and no verdict counts as a block.
+- **ai-review**: Claude Code (`claude -p`, read-only tools) reviews the diff and returns a pass/block verdict. It blocks on any verified critical or high issue, and no verdict counts as a block. When the PR says `Fixes #N` and that issue has an approved `## Task plan`, the review also checks the PR against the plan: a missing or half-done change from the plan blocks.
+- **screenshots**: when a PR changes screen code (`src/`, `lib/`, `.jsx`, `.css`, `.dart` ...), it must add phone-size screenshots (`.github/pr-screenshots/`) that are real images (not blank, not tiny, after not identical to before) and are shown in the PR description or a comment. PRs that change no screens pass. This uses the GitHub API only, so it takes seconds and needs no WSL.
+
+If Claude's usage limit is reached, the review reports an error that says when it will run again, and the PC re-checks by itself after the reset. Claude tasks (plan, build, @claude) pause and resume by themselves at the reset time instead of failing. A build only counts as done when GitHub shows its PR; then the screenshots check runs at once, and if screenshots are missing Claude is asked once, on the PR, to add them.
 
 Results are posted to GitHub as commit statuses, so they show on the PR on GitHub too. The PC checks open PRs every minute, one at a time, and also runs ci-ok on the latest commit of main. If main has moved on, the Merge button first updates the PR with main and waits for fresh checks, then merges with the exact commit pinned. Logs: `app/gate-logs/`.
 

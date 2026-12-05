@@ -18,8 +18,18 @@ class FakeGitHub:
         self.statuses = {}     # sha -> list of status dicts, newest first
         self.pulls = {}
         self.behind = 0
+        self.files = {7: [{"filename": "README.md", "status": "modified"}]}
+        self.comments = {}
+        self.raw = {}
 
     def get(self, path, token, accept=None):
+        if "/pulls/" in path and "/files" in path:
+            n = int(path.split("/pulls/")[1].split("/")[0])
+            return self.files.get(n, []) if "page=1" in path else []
+        if path.endswith("/pulls") and "/commits/" in path:
+            return [{"number": 7}]
+        if "/issues/" in path and "/comments" in path:
+            return self.comments.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if "/status?" in path:
             sha = path.split("/commits/")[1].split("/")[0]
             return {"statuses": self.statuses.get(sha, [])}
@@ -28,7 +38,7 @@ class FakeGitHub:
         if "/compare/" in path:
             return {"behind_by": self.behind}
         if "/pulls/" in path:
-            return self.pulls[int(path.rsplit("/", 1)[1])]
+            return self.pulls.get(int(path.rsplit("/", 1)[1]), pr())
         raise AssertionError("unexpected GET " + path)
 
     def send(self, method, path, token, body=None):
@@ -59,6 +69,8 @@ class GateTests(unittest.TestCase):
         S.gh_get, S.gh_send = self.gh.get, self.gh.send
         S.token_cached = lambda: "t"
         gate.LOG_DIR = "/tmp/gate-test-logs"
+        gate.fetch_raw = lambda repo, path, ref, token: self.gh.raw[path]
+        gate.retry_after.clear()
 
     def test_parse_verdict_structured(self):
         out = json.dumps({"type": "result", "structured_output": {"verdict": "pass", "summary": "ok", "issues": []}})
@@ -121,14 +133,14 @@ class GateTests(unittest.TestCase):
     def test_unchecked_commit_blocks_merge(self):
         cstate, items = S.checks_summary("little-kitchen", "new999", "t")
         self.assertEqual(cstate, "running")
-        self.assertEqual({i["name"] for i in items}, {"ci-ok", "ai-review"})
+        self.assertEqual({i["name"] for i in items}, {"ci-ok", "ai-review", "screenshots"})
         self.gh.pulls[7] = pr("new999")
         code, res = S.act({"repo": "little-kitchen", "number": 7, "action": "merge"})
         self.assertEqual(code, 409)
         self.assertFalse(any(p.endswith("/merge") for _, p, _ in self.gh.sent))
 
     def _green(self, sha):
-        for c in ("ci-ok", "ai-review"):
+        for c in ("ci-ok", "ai-review", "screenshots"):
             self.gh.statuses.setdefault(sha, []).insert(0, {"context": c, "state": "success", "description": ""})
 
     def test_merge_pins_sha(self):
@@ -153,7 +165,7 @@ class GateTests(unittest.TestCase):
         self.assertTrue(gate.needs_check("little-kitchen", "zzz", "pr", "t", set()))
         self._green("abc123")
         self.assertFalse(gate.needs_check("little-kitchen", "abc123", "pr", "t", set()))
-        self.gh.statuses["p1"] = [{"context": "ci-ok", "state": "pending"}, {"context": "ai-review", "state": "pending"}]
+        self.gh.statuses["p1"] = [{"context": c, "state": "pending"} for c in ("ci-ok", "ai-review", "screenshots")]
         self.assertTrue(gate.needs_check("little-kitchen", "p1", "pr", "t", set()))      # stale after restart
         self.assertFalse(gate.needs_check("little-kitchen", "p1", "pr", "t", {"p1"}))    # running now
 
@@ -185,6 +197,150 @@ class GateTests(unittest.TestCase):
     def test_token_not_on_command_line(self):
         self.assertNotIn("-c \"http.extraHeader", gate.CI_SCRIPT)
         self.assertIn("GIT_CONFIG_VALUE_1", gate.CI_SCRIPT)
+
+
+def png(w=390, h=844, blank=False):
+    """A real PNG: noisy pixels (a screen) or one colour (blank)."""
+    import random
+    import struct
+    import zlib
+    rnd = random.Random(1)
+    rows = b"".join(b"\x00" + (bytes([255]) * (w * 3) if blank else bytes(rnd.randrange(256) for _ in range(w * 3)))
+                    for _ in range(h))
+    def chunk(k, d):
+        return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+GOOD, BLANK, GOOD2 = png(), png(blank=True), png(392)
+
+
+class ScreenshotTests(unittest.TestCase):
+    def setUp(self):
+        self.gh = FakeGitHub()
+        S.gh_get, S.gh_send = self.gh.get, self.gh.send
+        gate.fetch_raw = lambda repo, path, ref, token: self.gh.raw[path]
+        gate.retry_after.clear()
+        self.gh.pulls[7] = dict(pr(), body="Fixes #43\n\n| ![before](x/before.png?raw=true) | ![after](x/after.png?raw=true) |")
+
+    def shots(self, files, raw=None):
+        self.gh.files[7] = [{"filename": f, "status": "added"} for f in files]
+        self.gh.raw.update(raw or {})
+        return gate.run_shots("little-kitchen", 7, "abc123", "t")
+
+    def test_png_checks(self):
+        self.assertIsNone(gate.png_problem(GOOD))
+        self.assertIn("blank", gate.png_problem(BLANK))
+        self.assertIn("not a phone", gate.png_problem(png(100, 100)))
+        self.assertEqual(gate.png_problem(b"<html>404</html>"), "not a PNG image")
+
+    def test_no_ui_change_needs_no_screenshots(self):
+        st, d = self.shots(["README.md", "src/__tests__/a.test.js", ".github/workflows/x.yml", "android/app/build.gradle"])
+        self.assertEqual(st, "success")
+        self.assertIn("No screen changes", d)
+
+    def test_ui_change_without_screenshots_fails(self):
+        st, d = self.shots(["src/App.jsx", "src/i18n.js"])
+        self.assertEqual(st, "failure")
+        self.assertIn("no screenshots", d)
+
+    def test_good_screenshots_shown_in_pr_pass(self):
+        b, a = ".github/pr-screenshots/issue-43/before.png", ".github/pr-screenshots/issue-43/after.png"
+        st, d = self.shots(["src/App.jsx", b, a], {b: GOOD, a: GOOD2})
+        self.assertEqual(st, "success", d)
+        self.assertIn("2 screenshots checked (1 before)", d)
+
+    def test_after_identical_to_before_fails(self):
+        b, a = ".github/pr-screenshots/issue-43/before.png", ".github/pr-screenshots/issue-43/after.png"
+        st, d = self.shots(["src/App.jsx", b, a], {b: GOOD, a: GOOD})
+        self.assertEqual(st, "failure")
+        self.assertIn("identical", d)
+
+    def test_blank_screenshot_fails(self):
+        a = ".github/pr-screenshots/issue-43/after.png"
+        st, d = self.shots(["src/styles.css", a], {a: BLANK})
+        self.assertEqual(st, "failure")
+        self.assertIn("blank", d)
+
+    def test_screenshots_not_shown_in_pr_fail(self):
+        a = ".github/pr-screenshots/issue-43/home.png"
+        st, d = self.shots(["src/App.jsx", a], {a: GOOD})
+        self.assertEqual(st, "failure")
+        self.assertIn("not shown", d)
+
+    def test_screenshot_shown_in_a_comment_counts(self):
+        a = ".github/pr-screenshots/pr-7/home-after.png"
+        self.gh.comments[7] = [{"body": "<!-- pr-screenshots -->\n![home after](x/home-after.png?raw=true)"}]
+        st, _ = self.shots(["lib/main.dart", a], {a: GOOD})
+        self.assertEqual(st, "success")
+
+    def test_screenshots_block_merge(self):
+        for c, v in (("ci-ok", "success"), ("ai-review", "success"), ("screenshots", "failure")):
+            self.gh.statuses.setdefault("abc123", []).insert(0, {"context": c, "state": v, "description": ""})
+        self.assertEqual(S.checks_summary("little-kitchen", "abc123", "t")[0], "failing")
+        code, res = S.act({"repo": "little-kitchen", "number": 7, "action": "merge"})
+        self.assertEqual(code, 409)
+        self.assertIn("screenshots", res["message"])
+
+    def test_old_commit_only_gets_the_screenshots_check(self):
+        """PRs checked before this check existed get only the cheap screenshots check, not a rebuild."""
+        for c in ("ci-ok", "ai-review"):
+            self.gh.statuses.setdefault("abc123", []).insert(0, {"context": c, "state": "success", "description": ""})
+        self.assertEqual(gate.needs_check("little-kitchen", "abc123", "pr", "t", set()), ("screenshots",))
+        ran = []
+        gate.wsl = lambda *a, **k: ran.append(1) or (0, "")
+        gate.check_commit("little-kitchen", "abc123", "pr", "main", "t", 7, ("screenshots",))
+        self.assertEqual(ran, [])                      # nothing ran in WSL
+        self.assertEqual(S.checks_summary("little-kitchen", "abc123", "t")[0], "passing")
+
+
+class LimitAndPlanTests(unittest.TestCase):
+    def setUp(self):
+        self.gh = FakeGitHub()
+        S.gh_get, S.gh_send = self.gh.get, self.gh.send
+        gate.retry_after.clear()
+
+    def test_limit_reset_parses_the_message(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 4, 17, 57, tzinfo=timezone.utc)
+        t = gate.limit_reset("You've hit your 5-hour limit · resets 6:20pm (UTC)", now)
+        self.assertEqual((t.day, t.hour, t.minute), (4, 18, 20))
+        t = gate.limit_reset("Claude usage limit reached. resets 2am", now)
+        self.assertEqual((t.day, t.hour), (5, 2))   # tomorrow
+        self.assertIsNone(gate.limit_reset("Build failed: TS2304", now))
+        self.assertEqual(gate.limit_reset("rate limit hit", now).hour, 18)   # unknown time: in an hour
+
+    def test_review_limit_is_error_and_retried_after_reset(self):
+        from datetime import datetime, timedelta, timezone
+        gate.wsl = lambda script, args, env, timeout, stdin=b"": (
+            (0, "::done::") if script is gate.CI_SCRIPT else (1, "You've hit your 5-hour limit · resets 6:20pm (UTC)"))
+        gate.check_commit("little-kitchen", "abc123", "pr", "main", "t", 7)
+        st = {s["context"]: s for s in reversed(self.gh.statuses["abc123"])}
+        self.assertEqual(st["ai-review"]["state"], "error")
+        self.assertIn("usage limit", st["ai-review"]["description"])
+        self.assertEqual(gate.needs_check("little-kitchen", "abc123", "pr", "t", {"abc123"}), ())
+        gate.retry_after["abc123"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.assertTrue(gate.needs_check("little-kitchen", "abc123", "pr", "t", {"abc123"}))
+
+    def test_review_gets_the_approved_plan(self):
+        self.gh.pulls[7] = dict(pr(), body="Fixes #43")
+        self.gh.comments[43] = [{"body": "## Task plan (waiting for approval)\n**Changes**\n- old"},
+                                {"body": "Looks good"},
+                                {"body": "## Task plan v2 (waiting for approval)\n**Changes**\n- show build number"}]
+        seen = {}
+
+        def fake(script, args, env, timeout, stdin=b""):
+            if script is gate.AI_SCRIPT:
+                seen["prompt"] = stdin.decode()
+                return 0, json.dumps({"structured_output": {"verdict": "pass", "summary": "ok", "issues": []}})
+            return 0, "::done::"
+        gate.wsl = fake
+        gate.check_commit("little-kitchen", "abc123", "pr", "main", "t", 7)
+        self.assertIn("show build number", seen["prompt"])
+        self.assertNotIn("- old", seen["prompt"])
+        self.assertIn("half done", seen["prompt"])
+        self.assertEqual(gate.review_prompt(""), gate.REVIEW_PROMPT)
 
 
 if __name__ == "__main__":
