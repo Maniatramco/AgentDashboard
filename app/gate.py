@@ -522,6 +522,55 @@ def _check_commit(repo, sha, mode, base, token, ctxs, pr=None):
         state["current"] = None
 
 
+IMAGE_EXT = (".png", ".jpg", ".jpeg")
+SHOTS_WAIT = 20 * 60   # how long the gate waits for a screenshots run before checking anyway
+
+
+def carry_over(repo, sha, token):
+    """A commit that only adds screenshot images on top of a commit that already passed is the same code:
+    give it that commit's build and review results instead of running both again. True when carried over."""
+    try:
+        c = S.gh_get(f"repos/{full(repo)}/commits/{sha}", token)
+        parents, files = c.get("parents") or [], c.get("files") or []
+        if len(parents) != 1 or not files or len(files) >= 300:   # the API lists at most 300 files
+            return False
+        for f in files:
+            for name in (f.get("filename"), f.get("previous_filename")):
+                if name is not None and not (name.startswith(SHOT_DIR) and name.lower().endswith(IMAGE_EXT)):
+                    return False
+        parent = parents[0]["sha"]
+        have = statuses(repo, parent, token)
+        if have.get(CI, (None, ""))[0] != "success" or have.get(AI, (None, ""))[0] != "success":
+            return False
+        for ctx in (CI, AI):
+            post_status(repo, sha, ctx, "success", f"Same code as {parent[:7]}, which passed (only screenshots added)", token)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def shots_running(repo, sha, token, now=None):
+    """True while a screenshots workflow is still working on this commit on the PC. Checking at the same time
+    overloads the PC (tests time out), and the screenshots commit that follows would need a second check."""
+    try:
+        runs = S.gh_get(f"repos/{full(repo)}/actions/runs?head_sha={sha}&per_page=30", token).get("workflow_runs", [])
+    except Exception:  # noqa: BLE001
+        return False
+    now = now or datetime.now(timezone.utc)
+    for r in runs:
+        if "screenshot" not in (r.get("path") or r.get("name") or "").lower():
+            continue
+        if r.get("status") in ("completed", None):
+            continue
+        try:
+            age = (now - datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))).total_seconds()
+        except Exception:  # noqa: BLE001
+            continue
+        if age < SHOTS_WAIT:
+            return True
+    return False
+
+
 def needs_check(repo, sha, mode, token, started_here):
     """The contexts a commit still needs, as a tuple (empty = nothing to do). A context needs a run when it
     has no result yet, was left pending by a restart, or ended in an "error" (a PC problem, e.g. no JDK).
@@ -537,6 +586,8 @@ def needs_check(repo, sha, mode, token, started_here):
         return ctxs
     if sha in started_here:
         return ()
+    if mode == "pr" and CI not in have and AI not in have and carry_over(repo, sha, token):
+        have = statuses(repo, sha, token)
     ci = have.get(CI, (None, ""))[0]
     todo = []
     for c in ctxs:
@@ -568,6 +619,8 @@ def scan(token, started_here):
                 continue
             sha = pr["head"]["sha"]
             todo = needs_check(repo, sha, "pr", token, started_here)
+            if todo and todo != (SHOTS,) and shots_running(repo, sha, token):
+                continue   # look again on the next scan, once the screenshots are in
             if todo:
                 started_here.add(sha)
                 check_commit(repo, sha, "pr", pr["base"]["ref"], token, pr["number"], todo)
