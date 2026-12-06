@@ -1858,7 +1858,7 @@ def watchdog_tasks():
 _release_info = {}  # run id -> {"version_code", "tester_link"} parsed once from a finished run's log
 
 
-RELEASE_REPOS = ["little-kitchen", "muddy-paws-spa", "Book", "Lapi", "workshop-agent"]   # always show a Releases card (with Publish)
+RELEASE_REPOS = ["little-kitchen", "muddy-paws-spa", "Book", "Lapi", "workshop-agent", "agents-workshop"]   # always show a Releases card (with Publish)
 
 
 def release_repos():
@@ -1966,6 +1966,7 @@ PLAY_APPS = {  # package and Internal testing link per app (fixed in Play Consol
     "Book": ("com.maniatramco.bookreader", "https://play.google.com/apps/internaltest/4700369064707474650"),
     "Lapi": ("com.maniatramco.lapi", "https://play.google.com/apps/internaltest/4701458884337905330"),
     "workshop-agent": ("com.maniatramco.workshopagent", "https://play.google.com/apps/internaltest/4700578012885564767"),
+    "agents-workshop": ("com.maniatramco.agentsworkshop", "https://play.google.com/apps/internaltest/4701722577759468243"),
 }
 
 
