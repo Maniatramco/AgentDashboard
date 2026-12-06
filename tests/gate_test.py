@@ -21,6 +21,8 @@ class FakeGitHub:
         self.files = {7: [{"filename": "README.md", "status": "modified"}]}
         self.comments = {}
         self.raw = {}
+        self.runs = {}         # sha -> workflow runs
+        self.commits = {}      # sha -> commit (parents, files)
 
     def get(self, path, token, accept=None):
         if "/pulls/" in path and "/files" in path:
@@ -35,6 +37,12 @@ class FakeGitHub:
             return {"statuses": self.statuses.get(sha, [])}
         if "/check-runs" in path:
             return {"check_runs": []}
+        if "/actions/runs" in path:
+            return {"workflow_runs": self.runs.get(path.split("head_sha=")[1].split("&")[0], [])}
+        if "/commits/" in path and path.rsplit("/", 1)[1] in self.commits:
+            return self.commits[path.rsplit("/", 1)[1]]
+        if "/commits/" in path and "/" not in path.split("/commits/")[1]:
+            return {"parents": [{"sha": "root"}], "files": [{"filename": "README.md"}]}
         if "/compare/" in path:
             return {"behind_by": self.behind}
         if "/pulls/" in path:
@@ -293,6 +301,60 @@ class ScreenshotTests(unittest.TestCase):
         gate.check_commit("little-kitchen", "abc123", "pr", "main", "t", 7, ("screenshots",))
         self.assertEqual(ran, [])                      # nothing ran in WSL
         self.assertEqual(S.checks_summary("little-kitchen", "abc123", "t")[0], "passing")
+
+
+class FasterTests(unittest.TestCase):
+    def setUp(self):
+        self.gh = FakeGitHub()
+        S.gh_get, S.gh_send = self.gh.get, self.gh.send
+
+    def _passed(self, sha, ci="success", ai="success"):
+        self.gh.statuses[sha] = [{"context": "ci-ok", "state": ci, "description": ""},
+                                 {"context": "ai-review", "state": ai, "description": ""}]
+
+    def _commit(self, sha, files, parents=("good1",)):
+        self.gh.commits[sha] = {"parents": [{"sha": p} for p in parents], "files": files}
+
+    def test_screenshots_only_commit_takes_over_the_passed_result(self):
+        self._passed("good1")
+        self._commit("shot1", [{"filename": ".github/pr-screenshots/pr-7/home-after.png", "status": "added"}])
+        self.assertEqual(gate.needs_check("little-kitchen", "shot1", "pr", "t", set()), ("screenshots",))
+        have = gate.statuses("little-kitchen", "shot1", "t")
+        self.assertEqual((have["ci-ok"][0], have["ai-review"][0]), ("success", "success"))
+        self.assertIn("good1", have["ci-ok"][1])
+
+    def test_nothing_is_taken_over_when_code_changed_or_the_parent_did_not_pass(self):
+        shot = {"filename": ".github/pr-screenshots/pr-7/a.png", "status": "added"}
+        cases = {
+            "code": ([shot, {"filename": "src/app.js", "status": "modified"}], ("good1",)),
+            "notimage": ([{"filename": ".github/pr-screenshots/pr-7/run.sh", "status": "added"}], ("good1",)),
+            "moved": ([{"filename": ".github/pr-screenshots/pr-7/b.png", "previous_filename": "src/logo.png",
+                        "status": "renamed"}], ("good1",)),
+            "merge": ([shot], ("good1", "other")),
+            "badparent": ([shot], ("bad1",)),
+            "unchecked": ([shot], ("new1",)),
+        }
+        self._passed("good1")
+        self._passed("bad1", ci="failure", ai="error")
+        for sha, (files, parents) in cases.items():
+            self._commit(sha, files, parents)
+            self.assertEqual(gate.needs_check("little-kitchen", sha, "pr", "t", set()),
+                             ("ci-ok", "ai-review", "screenshots"), sha)
+            self.assertEqual(self.gh.statuses.get(sha, []), [], sha)
+
+    def test_waits_for_a_running_screenshots_job_but_not_for_ever(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+        at = lambda mins: (now - timedelta(minutes=mins)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+        run = {"path": ".github/workflows/pr-screenshots.yml", "status": "in_progress", "created_at": at(3)}
+        self.gh.runs["s1"] = [run]
+        self.assertTrue(gate.shots_running("Lapi", "s1", "t", now))
+        self.gh.runs["s1"] = [{**run, "status": "completed"}]
+        self.assertFalse(gate.shots_running("Lapi", "s1", "t", now))
+        self.gh.runs["s1"] = [{**run, "created_at": at(45)}]                       # stuck: check anyway
+        self.assertFalse(gate.shots_running("Lapi", "s1", "t", now))
+        self.gh.runs["s1"] = [{**run, "path": ".github/workflows/play-release.yml"}]
+        self.assertFalse(gate.shots_running("Lapi", "s1", "t", now))
 
 
 class LimitAndPlanTests(unittest.TestCase):
