@@ -2598,6 +2598,13 @@ const startView = (location.hash || '').slice(1).split('&')[0];
 const hashCtx = ctxFromHash();   // read before go() rewrites the hash
 if (hashCtx) CTX = {...CTX, ...hashCtx};
 if (TITLES[startView]) go(startView); else repoChips();
+// A link like /#history or /#prs opened while the dashboard is already on screen does not reload the page:
+// follow it (and its context, if it names one). setHash() uses replaceState, which does not fire this.
+window.addEventListener('hashchange', () => {
+  const v = (location.hash || '').slice(1).split('&')[0], c = ctxFromHash();
+  if (c) applyCtx(c, false);
+  if (TITLES[v] && v !== view) go(v);
+});
 // context: the URL wins (a link opens straight onto it), else the last one saved in Settings
 (async () => {
   const h = hashCtx;
