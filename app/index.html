@@ -659,6 +659,23 @@
 
   .rellinks { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; font-weight: 600; }
   .rellinks a { white-space: nowrap; }
+  .hist .phead { align-items: flex-start; }
+  .hist .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px 18px; }
+  .hist .fact span { display: block; color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .hist .fact b { display: block; font-size: 15px; overflow-wrap: anywhere; }
+  .hist .fact b.big { font-family: var(--font-display); font-size: 22px; }
+  .hist .hnext { margin-top: 14px; border: 1px solid var(--line); border-left: 5px solid var(--line-2); border-radius: 12px; padding: 10px 14px; display: grid; gap: 4px; }
+  .hist .hnext.yes { border-left-color: var(--queue); }
+  .hist .hnext ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; color: var(--ink-2); }
+  .hist .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+  .hist select { height: 30px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; padding: 0 6px; }
+  .hist .why { font-size: 12.5px; color: var(--queue); font-weight: 600; margin-top: 6px; }
+  .hwrap { overflow-x: auto; margin-top: 14px; }
+  .htable { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .htable th { text-align: left; color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 10px; white-space: nowrap; }
+  .htable td { padding: 8px 10px; border-top: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
+  .htable td.wrap { white-space: normal; min-width: 180px; }
+  .htable .err { color: var(--fail); font-weight: 600; white-space: normal; }
 
   /* ---------- responsive ---------- */
   @media (max-width: 1350px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -750,6 +767,7 @@
     <button class="navbtn" data-view="prs" title="Pull requests (2)"><svg class="i"><use href="#i-pr"/></svg><span class="lbl">Pull requests</span><span class="count" id="nPr"></span></button>
     <button class="navbtn" data-view="issues" title="Issues (3)"><svg class="i"><use href="#i-issue"/></svg><span class="lbl">Issues</span><span class="count" id="nIssue"></span></button>
     <button class="navbtn" data-view="runs" title="Runs (4)"><svg class="i"><use href="#i-runs"/></svg><span class="lbl">Runs</span><span class="count" id="nRun"></span></button>
+    <button class="navbtn" data-view="history" title="App history"><svg class="i"><use href="#i-queue"/></svg><span class="lbl">App history</span></button>
     <div class="navsep"></div>
     <button class="navbtn" data-view="runners" title="Runners (5)"><svg class="i"><use href="#i-runner"/></svg><span class="lbl">Runners</span><span class="count" id="nRunner"></span></button>
     <button class="navbtn" data-view="pc" title="PC health (6)"><svg class="i"><use href="#i-pc"/></svg><span class="lbl">PC health</span></button>
@@ -886,6 +904,14 @@
           <div class="phead"><div class="repochips" data-chips="runs"></div><span class="spacer"></span><span class="chipgroup" data-status="runs"></span></div>
           <div class="list" id="runList" data-list="runs"></div>
         </div>
+      </section>
+
+      <!-- APP HISTORY -->
+      <section class="view" data-v="history">
+        <div class="vhead"><div><h2>App history</h2><p>Every app: the version on Google Play now, whether a newer one is waiting on main, and each release with its date and time.</p></div>
+          <span class="spacer"></span><button class="btn sm" id="histRefresh"><svg class="i"><use href="#i-refresh"/></svg><span>Refresh</span></button></div>
+        <div class="sub" id="histNote"></div>
+        <div id="histList" style="display:grid;gap:20px"></div>
       </section>
 
       <!-- RUNNERS -->
@@ -1080,7 +1106,7 @@ function spark(vals, max) {
 }
 
 /* ---------------- views & navigation ---------------- */
-const TITLES = {live: 'Live', prs: 'Pull requests', issues: 'Issues', runs: 'Runs', runners: 'Runners', pc: 'PC health'};
+const TITLES = {live: 'Live', prs: 'Pull requests', issues: 'Issues', runs: 'Runs', runners: 'Runners', pc: 'PC health', history: 'App history'};
 function go(v) {
   view = v; selIdx = -1;
   document.querySelectorAll('.navbtn').forEach(b => b.classList.toggle('on', b.dataset.view === v));
@@ -1088,6 +1114,7 @@ function go(v) {
   $('viewTitle').textContent = TITLES[v];
   setHash();
   renderLists();
+  if (v === 'history' && (!appHist || Date.now() - histAt > 60000)) loadHistory();
 }
 document.querySelectorAll('.navbtn').forEach(b => b.onclick = () => go(b.dataset.view));
 document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) { e.preventDefault(); go(g.dataset.go); } if (e.target.closest('#quietNew')) openNewTask(); });
@@ -1240,6 +1267,82 @@ function renderReleases() {
   }).join('');
 }
 
+/* ---------------- App history: per app, the version on Google Play, what is waiting, and every release ---------------- */
+let appHist = null, histBusy = false, histAt = 0;
+const whenFull = (iso) => iso ? new Date(iso).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '–';
+const trackName = (t) => !t ? '–' : (t === 'alpha' || t === 'internal,alpha') ? 'Internal + alpha' : t === 'internal' ? 'Internal testing' : t;
+async function loadHistory(fresh) {
+  if (histBusy) return;
+  histBusy = true;
+  $('histNote').textContent = appHist ? 'Refreshing…' : 'Reading the release history from GitHub. The first time can take up to a minute.';
+  try {
+    const r = await fetch('/api/history' + (fresh ? '?fresh=1' : ''), {cache: 'no-store'});
+    const j = await r.json();
+    if (!r.ok || j.error || !Array.isArray(j.apps)) throw new Error(j.error || r.statusText || 'no answer');
+    appHist = j; histAt = Date.now();
+    renderHistory();
+  } catch (e) {
+    // no history to show: say so and show nothing in its place
+    appHist = null; $('histList').innerHTML = '';
+    $('histNote').textContent = 'Could not load the app history (' + (e.message || 'no connection') + '). Nothing is shown until it can be read.';
+  }
+  histBusy = false;
+}
+function renderHistory() {
+  if (!appHist) return;
+  const apps = appHist.apps.filter(a => inRepo(a.repo));
+  $('histNote').textContent = 'Read from GitHub ' + whenFull(appHist.at) + (repoFilter ? ' · showing ' + repoFilter + ' only' : '');
+  const gh = (a, path, text) => `<a href="https://github.com/${esc(a.github)}/${path}" target="_blank" rel="noopener">${text}</a>`;
+  $('histList').innerHTML = apps.map(a => {
+    const head = `<div style="display:grid;gap:2px">${repo(a.repo)}${APP_INFO[a.repo] ? `<span class="sub">${esc(APP_INFO[a.repo])}</span>` : ''}${a.package ? `<span class="sub">${esc(a.package)}</span>` : ''}</div>`;
+    if (a.error) return `<div class="panel hist"><div class="phead">${head}<span class="spacer"></span>${pill('bad', 'Could not read')}</div><div class="pbody"><div class="relerr">${icon('alert')}<span>${esc(a.error)}</span></div></div></div>`;
+    const c = a.current, n = a.next || {};
+    const st = !a.on_main ? pill('idle', 'Not set up yet', true) : a.in_progress ? pill('run', 'Building release')
+      : n.available ? pill('warn', c ? 'New version waiting' : 'Never published') : pill('ok', 'Up to date');
+    const facts = c ? `<div class="facts">
+        <div class="fact"><span>Current version</span><b class="big">${esc(c.version_name || '?')}</b></div>
+        <div class="fact"><span>Build (versionCode)</span><b class="big">${esc(c.version_code || '?')}</b></div>
+        <div class="fact"><span>Released on</span><b>${esc(whenFull(c.updated_at))}</b></div>
+        <div class="fact"><span>Track</span><b>${esc(trackName(c.track))}</b></div>
+        <div class="fact"><span>Built from commit</span><b>${gh(a, 'commit/' + esc(c.commit), esc((c.commit || '').slice(0, 7)))}</b></div>
+        <div class="fact"><span>Published by</span><b>${esc(c.by || '–')}</b></div>
+      </div>` : `<div class="sub">${a.on_main ? 'No successful release yet.' : 'Publishing is not set up for this app yet.'}</div>`;
+    const next = !a.on_main ? '' : a.in_progress ? `<div class="hnext yes"><b>Next version: building now</b><span class="sub">A release run is in progress. It appears in the list below when it finishes.</span></div>`
+      : n.available ? `<div class="hnext yes"><b>Next version: available${n.ahead ? ' (' + n.ahead + ' change' + (n.ahead === 1 ? '' : 's') + ' not released yet)' : ''}</b>
+          <span class="sub">Main now: <b>${esc(a.main_title || '')}</b> (${esc((a.main_sha || '').slice(0, 7))})${n.compare_url ? ` · <a href="${esc(n.compare_url)}" target="_blank" rel="noopener">See all changes</a>` : ''}</span>
+          ${(n.commits || []).length ? `<ul>${n.commits.map(k => `<li>${esc(k.title)} <span class="muted">(${esc(whenFull(k.at))})</span></li>`).join('')}</ul>` : ''}
+          <span class="sub">Press Publish app to build it. Google Play gives it the next build number.</span></div>`
+      : `<div class="hnext"><b>Next version: none waiting</b><span class="sub">Main (${esc((a.main_sha || '').slice(0, 7))}) is the commit already on Google Play.</span></div>`;
+    const links = relLinks(c, a.repo);
+    const acts = `<div class="acts">
+        <select data-track="${esc(a.repo)}" ${a.block ? 'disabled' : ''} aria-label="Track"><option value="internal">Internal testing</option><option value="alpha">Alpha (internal + alpha)</option></select>
+        <button class="btn sm primary" data-publish="${esc(a.repo)}" ${a.block ? 'disabled' : ''}>Publish app</button>
+        ${a.has_promote ? `<button class="btn sm" data-promote="${esc(a.repo)}" ${!a.on_main || a.in_progress ? 'disabled' : ''}>Promote…</button>` : ''}
+        ${a.runs.length ? `<button class="btn sm" data-kind="run" data-repo="${esc(a.repo)}" data-id="${a.runs[0].id}">View last run</button>` : ''}
+        ${gh(a, 'pulls', 'Pull requests')}
+      </div>${links ? `<div class="rellinks" style="margin-top:10px">${links}</div>` : ''}${a.block ? `<div class="why">${esc(a.block)}</div>` : ''}`;
+    const rows = a.runs.map(r => {
+      const ok = r.status === 'completed' && r.conclusion === 'success';
+      const detail = r.status === 'completed' && !ok && r.conclusion !== 'cancelled' ? `<div class="err">${esc(r.error || (r.failed_step ? 'Failed at: ' + r.failed_step : 'Did not finish'))}</div>` : (r.review ? reviewPill(r) : '');
+      return `<tr>
+        <td>${esc(whenFull(r.created_at))}</td>
+        <td>${r.kind === 'promote' ? 'Promote' : 'Publish'} #${esc(r.number ?? '')}</td>
+        <td>${ok && (r.version_name || r.version_code) ? (r.version_name ? `<b>${esc(r.version_name)}</b> (build ${esc(r.version_code || '?')})` : `build ${esc(r.version_code)}`) : '–'}</td>
+        <td>${ok ? esc(trackName(r.track)) : '–'}</td>
+        <td>${runStatus(r)}${c && r.id === c.id ? ' ' + pill('ok', 'Current', true) : ''}</td>
+        <td>${r.seconds != null ? esc(r.seconds < 60 ? r.seconds + 's' : Math.floor(r.seconds / 60) + 'm ' + (r.seconds % 60) + 's') : '–'}</td>
+        <td class="wrap">${gh(a, 'commit/' + esc(r.commit), esc((r.commit || '').slice(0, 7)))} ${esc(r.head || '')}${detail}</td>
+        <td>${esc(r.by || '–')}</td>
+        <td><a href="#" data-kind="run" data-repo="${esc(a.repo)}" data-id="${r.id}">View run</a> · <a href="${esc(r.url)}" target="_blank" rel="noopener">GitHub</a></td>
+      </tr>`;
+    }).join('');
+    const table = a.runs.length ? `<div class="hwrap"><table class="htable"><thead><tr><th>Date and time</th><th>Action</th><th>Version</th><th>Track</th><th>Result</th><th>Took</th><th>Commit</th><th>By</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : (a.on_main ? '<div class="sub" style="margin-top:14px">No release runs yet.</div>' : '');
+    return `<div class="panel hist" data-hist="${esc(a.repo)}"><div class="phead">${head}<span class="spacer"></span>${st}</div><div class="pbody">${facts}${next}${acts}${table}</div></div>`;
+  }).join('') || emptyState('No apps here', repoFilter ? 'Try "All apps".' : 'No app has publishing set up.');
+}
+document.addEventListener('click', e => { if (e.target.closest('#histRefresh')) loadHistory(true); });
+
 function renderKpis() {
   const s = last?.snapshot; if (!s) return;
   const f = lastFlows || {tasks: [], runners: []};
@@ -1279,6 +1382,7 @@ function prRow(i, compact) {
 }
 function renderLists() {
   repoChips();
+  if (view === 'history' && appHist) renderHistory();
   const s = last?.snapshot; if (!s) return;
   const items = s.items || [];
   // review list on Live: open, non-draft PRs, ready ones first
@@ -1964,13 +2068,14 @@ async function relAct(payload) {
   const r = await fetch('/api/act', {method: 'POST', headers: {'X-Dashboard': '1', 'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
   const j = await r.json().catch(() => ({}));
   toast(j.message || (r.ok ? 'Done' : r.statusText), !r.ok); window.lastKey = ''; window.lastFlowsTxt = ''; load(); loadFlows();
+  if (view === 'history') setTimeout(() => loadHistory(true), 5000);
 }
 document.addEventListener('click', async e => {
   const pb = e.target.closest('[data-publish]');
   if (pb) {
     const repoName = pb.dataset.publish, r = (last?.snapshot?.releases || []).find(x => x.repo === repoName);
     if (!r || r.block) { if (r?.block) toast(r.block, true); return; }
-    const track = document.querySelector(`[data-track="${CSS.escape(repoName)}"]`).value;
+    const track = (pb.closest('.acts')?.querySelector('[data-track]') || document.querySelector(`[data-track="${CSS.escape(repoName)}"]`)).value;
     const ok = await ask(`Publish ${repoName} to ${track === 'alpha' ? 'Internal + Alpha' : 'Internal testing'}?`,
       `${repo(repoName)} builds <b>main</b> on your PC, signs it and uploads it to Google Play.<br><br>
        Commit: <b>${esc(r.main_title)}</b> <code>${esc(r.main_sha.slice(0, 7))}</code><br>Track: <b>${track === 'alpha' ? 'internal + alpha (both)' : 'internal'}</b>

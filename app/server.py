@@ -2024,6 +2024,80 @@ def release_info(repo, r, token):
     return with_play_links(repo, _release_info[r["id"]])
 
 
+_history = {"at": 0.0, "data": None}
+
+
+def _history_run(repo, r, kind, token):
+    """One row of the App history: a Publish or Promote run with what it released."""
+    from datetime import datetime
+    info = release_info(repo, r, token) if r["status"] == "completed" else {}
+    secs = None
+    try:
+        if r["status"] == "completed" and r.get("run_started_at"):
+            t = lambda v: datetime.fromisoformat(v.replace("Z", "+00:00"))  # noqa: E731
+            secs = max(0, int((t(r["updated_at"]) - t(r["run_started_at"])).total_seconds()))
+    except Exception:  # noqa: BLE001
+        pass
+    return {"id": r["id"], "kind": kind, "number": r.get("run_number"), "status": r["status"], "conclusion": r["conclusion"],
+            "url": r["html_url"], "created_at": r["created_at"], "updated_at": r["updated_at"], "seconds": secs,
+            "by": (r.get("triggering_actor") or r.get("actor") or {}).get("login"),
+            "head": (r.get("head_commit") or {}).get("message", "").split("\n")[0][:120],
+            "version_code": info.get("version_code"), "version_name": info.get("version_name"), "track": info.get("track"),
+            "commit": info.get("commit") or r["head_sha"], "review": info.get("review"),
+            "tester_link": info.get("tester_link"), "closed_url": info.get("closed_url"), "store_url": info.get("store_url"),
+            "error": info.get("error"), "failed_step": info.get("failed_step")}
+
+
+def app_history_one(repo, token):
+    """Everything the App history screen shows for one app. A failure is reported as an error, never filled in."""
+    try:
+        summ = release_summary(repo, token)
+        if not summ:
+            return None
+        base = f"repos/{full(repo)}/actions/workflows"
+        runs = []
+        if summ["on_main"]:
+            rel = gh_get(f"{base}/play-release.yml/runs?per_page=15", token).get("workflow_runs", [])
+            runs += [_history_run(repo, r, "publish", token) for r in rel]
+            if summ["has_promote"]:
+                pro = gh_get(f"{base}/play-promote.yml/runs?per_page=10", token).get("workflow_runs", [])
+                runs += [_history_run(repo, r, "promote", token) for r in pro]
+        runs.sort(key=lambda x: x["created_at"], reverse=True)
+        current = next((x for x in runs if x["kind"] == "publish" and x["conclusion"] == "success"), None)
+        nxt = {"available": False, "ahead": None, "commits": [], "compare_url": None, "first": current is None}
+        if not summ["on_main"]:
+            pass
+        elif not current:
+            nxt["available"] = True      # never published: the first release builds main
+        elif not summ["main_sha"].startswith((current.get("commit") or "?")[:7]):
+            nxt["available"] = True
+            try:
+                cmp = gh_get(f"repos/{full(repo)}/compare/{current['commit']}...{summ['main_sha']}", token)
+                nxt.update(ahead=cmp.get("ahead_by"), compare_url=cmp.get("html_url"), available=cmp.get("ahead_by", 1) > 0,
+                           commits=[{"sha": c["sha"], "title": (c["commit"]["message"] or "").split("\n")[0][:120],
+                                     "at": (c["commit"].get("committer") or {}).get("date")}
+                                    for c in cmp.get("commits", [])[-8:]][::-1])
+            except Exception:  # noqa: BLE001
+                pass             # the count is unknown; main still differs from the released commit
+        pkg = PLAY_APPS.get(repo, (None, None))[0]
+        return {"repo": repo, "github": full(repo), "package": pkg, "on_main": summ["on_main"], "has_promote": summ["has_promote"],
+                "block": summ.get("block"), "in_progress": summ["in_progress"], "main_sha": summ["main_sha"],
+                "main_title": summ["main_title"], "current": current, "next": nxt, "runs": runs}
+    except Exception as e:  # noqa: BLE001
+        return {"repo": repo, "error": mask_secrets(str(e))[:240]}
+
+
+def app_history(fresh=False):
+    """App-wise release history for the App history screen (kept for a minute; fresh=True reads GitHub again)."""
+    if not fresh and _history["data"] and time.time() - _history["at"] < 60:
+        return _history["data"]
+    token = token_cached()
+    apps = [a for a in pool.map(lambda r: app_history_one(r, token), release_repos()) if a]
+    data = {"apps": apps, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    _history.update(at=time.time(), data=data)
+    return data
+
+
 def dispatch_release(body, token):
     """Publish (play-release.yml) or promote (play-promote.yml). Only called after Mani confirmed in the page."""
     repo, action = body.get("repo"), body.get("action")
@@ -2481,6 +2555,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/agent":
             import agent
             return self._send(200, agent.status())
+        if self.path.split("?")[0] == "/api/history":
+            try:
+                return self._send(200, app_history(fresh="fresh=1" in self.path))
+            except Exception as e:  # noqa: BLE001
+                return self._send(502, {"error": mask_secrets(str(e))[:240]})
         if self.path == "/api/updates":
             import autoupdate
             return self._send(200, autoupdate.status())
