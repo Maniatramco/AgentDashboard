@@ -1167,6 +1167,16 @@ function render(data) {
   renderKpis(); renderLists(); renderPC(); renderReleases();
 }
 
+// One line per app saying what it is, so apps with similar names (workshop-agent, agents-workshop) are not mixed up.
+const APP_INFO = {
+  'little-kitchen': 'Cooking game for kids',
+  'muddy-paws-spa': 'Pet spa game',
+  'Book': 'Book reader with AI notes',
+  'Lapi': 'Documents that answer (Lapi platform)',
+  'workshop-agent': 'Dashboard app: this dashboard on your phone (PRs, merges, publishing)',
+  'agents-workshop': 'Agent office: phone remote for the 3D office team on your PC',
+};
+
 const PLAY_APPS = {  // package and Internal testing link per app (fixed in Play Console)
   'little-kitchen': ['com.maniatramco.littlekitchen', 'https://play.google.com/apps/internaltest/4699449936734206003'],
   'muddy-paws-spa': ['com.maniatramco.muddypaws', 'https://play.google.com/apps/internaltest/4701586315103519279'],
@@ -1212,6 +1222,7 @@ function renderReleases() {
     const verLine = shown && shown.version_code ? `versionCode ${esc(shown.version_code)}` : (x && x.status !== 'completed' ? 'Building…' : 'No release yet');
     return `<div class="rel" data-r="${esc(r.repo)}">
       <div style="display:flex;align-items:center;gap:8px;justify-content:space-between">${repo(r.repo)}${st}</div>
+      ${APP_INFO[r.repo] ? `<div class="sub">${esc(APP_INFO[r.repo])}</div>` : ''}
       <div class="vc">${verLine}</div>
       ${shown && (shown.version_name || shown.track) ? `<div class="sub">${shown.version_name ? 'Version ' + esc(shown.version_name) : ''}${shown.version_name && shown.track ? ' · ' : ''}${shown.track ? 'Track: ' + (shown.track === 'alpha' ? 'internal + alpha' : esc(shown.track)) : ''}</div>` : ''}
       <div class="sub">Main now: <b>${esc(r.main_title || '')}</b> (${esc((r.main_sha || '').slice(0, 7))})</div>
@@ -2284,10 +2295,9 @@ function wirePlan(d) {
 }
 
 /* ---------------- new task ---------------- */
-const APP_INFO = {'little-kitchen': 'Cooking game for kids', 'muddy-paws-spa': 'Pet spa game', 'Book': 'Reading app', 'Lapi': 'Lapi platform'};
 let ntRepo = null, ntKind = 'New feature', ntModel = 'sonnet';
 function ntRender() {
-  $('ntApps').innerHTML = REPOS.map(r => `<button type="button" class="appbtn ${ntRepo === r ? 'on' : ''}" data-r="${r}" data-app="${r}"><b>${esc(r)}</b><span>${esc(APP_INFO[r])}</span></button>`).join('');
+  $('ntApps').innerHTML = REPOS.map(r => `<button type="button" class="appbtn ${ntRepo === r ? 'on' : ''}" data-r="${r}" data-app="${r}"><b>${esc(r)}</b><span>${esc(APP_INFO[r] || '')}</span></button>`).join('');
   document.querySelectorAll('#ntKind button').forEach(b => b.classList.toggle('on', b.dataset.k === ntKind));
   $('ntModel').innerHTML = modelCards(ntModel);
   const planOff = ntRepo && pmOf(ntRepo) === 'off';
