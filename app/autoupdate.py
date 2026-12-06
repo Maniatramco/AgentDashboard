@@ -167,6 +167,18 @@ def whats_new(repo, have, want, token):
         return []
 
 
+def recent(repo, have, token, n=5):
+    """The latest commits this PC runs (newest first): short sha, ISO date, first line. Real history, for the About screen."""
+    if not have:
+        return []
+    try:
+        cs = S.gh_get(f"repos/{repo}/commits?sha={have}&per_page={n}", token)
+        return [{"sha": c["sha"][:7], "date": c["commit"]["committer"]["date"],
+                 "title": c["commit"]["message"].split("\n", 1)[0]} for c in cs[:n]]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def status():
     """What the PC runs, what main has, and what an update would bring. Asks GitHub, so a few seconds at most."""
     token = S.token_cached()
@@ -182,7 +194,8 @@ def status():
                 out["error"] = f"Couldn't ask GitHub: {e}"
         out["parts"].append({"name": name, "repo": repo, "running": have[:7], "latest": want[:7],
                              "update": bool(have and want and have != want),
-                             "new": whats_new(repo, have, want, token) if token else []})
+                             "new": whats_new(repo, have, want, token) if token else [],
+                             "recent": recent(repo, have, token) if token else []})
     out["available"] = any(p["update"] for p in out["parts"])
     return out
 
