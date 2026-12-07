@@ -412,8 +412,10 @@ def run_shots(repo, n, sha, token):
     name = lambda p: p.rsplit("/", 1)[-1].lower()
     befores = {data[p] for p, _ in good if "before" in name(p)}
     afters = [p for p, _ in good if "before" not in name(p)]
-    if befores and afters and all(data[p] in befores for p in afters):
-        return "failure", "Every after screenshot is identical to a before one, so it doesn't show the change"
+    # Every after shot matching a before one means the screens look the same: right for a change with nothing to
+    # see (logic, settings, background work). The shots must still be shown in the PR, and the build check and
+    # the AI review still decide; the description says so, so a PR meant to change a screen stands out.
+    same = bool(befores and afters and all(data[p] in befores for p in afters))
     try:
         comments = S.gh_get(f"repos/{full(repo)}/issues/{n}/comments?per_page=100", token)
     except Exception:  # noqa: BLE001
@@ -424,6 +426,8 @@ def run_shots(repo, n, sha, token):
         return "failure", "Screenshots are in the PR but not shown in its description or comments"
     befores = sum(1 for p, _ in good if "before" in p.lower())
     extra = f"; {len(bad)} unusable ({bad[0][0].rsplit('/', 1)[-1]}: {bad[0][1]})" if bad else ""
+    if same:
+        return "success", f"Screens look the same as before: no visible change ({len(good)} screenshots, {len(shown)} shown){extra}"
     return "success", f"{len(good)} screenshots checked ({befores} before), {len(shown)} shown in the PR{extra}"
 
 

@@ -259,11 +259,17 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(st, "success", d)
         self.assertIn("2 screenshots checked (1 before)", d)
 
-    def test_after_identical_to_before_fails(self):
+    def test_after_identical_to_before_passes_as_no_visible_change(self):
         b, a = ".github/pr-screenshots/issue-43/before.png", ".github/pr-screenshots/issue-43/after.png"
         st, d = self.shots(["src/App.jsx", b, a], {b: GOOD, a: GOOD})
+        self.assertEqual(st, "success", d)
+        self.assertIn("look the same as before", d)
+
+    def test_identical_screenshots_must_still_be_shown(self):
+        b, a = ".github/pr-screenshots/issue-43/home-before.png", ".github/pr-screenshots/issue-43/home-after.png"
+        st, d = self.shots(["src/App.jsx", b, a], {b: GOOD, a: GOOD})
         self.assertEqual(st, "failure")
-        self.assertIn("identical", d)
+        self.assertIn("not shown", d)
 
     def test_blank_screenshot_fails(self):
         a = ".github/pr-screenshots/issue-43/after.png"
