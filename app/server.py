@@ -613,6 +613,7 @@ def pr_row(repo, p, token):
            "created_at": p["created_at"], "updated_at": p["updated_at"], "url": p["html_url"],
            "labels": [l["name"] for l in p.get("labels", [])], "draft": p.get("draft"), "branch": p["head"]["ref"], "base": p["base"]["ref"]}
     row.update(summ)
+    row["merge_queue"] = merge_queue_view(repo, p["number"])
     return row
 
 
@@ -760,6 +761,159 @@ def proxy_image(repo, path_):
         return None, None
 
 
+# ---------------------------------------------------------------- merge when the checks pass
+# Mani's Merge tap is kept until the PR can merge: brought up to date with main, checked again by the merge
+# gate, then merged at exactly the commit the gate passed. One PR per app at a time, oldest tap first: each
+# merge moves main, so the next PR is brought up to date after it. A change to the PR that isn't this update
+# (a new push, a robot rebase) stops it, so nothing merges that Mani didn't press Merge on.
+MERGE_FILE = os.path.join(HERE, "merge_queue.json")
+_mq_lock = threading.RLock()
+MQ_GIVE_UP = 24 * 3600     # stop waiting after a day
+MQ_KEEP_DONE = 3600        # show how it ended for an hour
+MQ_UPDATE_WAIT = 180       # GitHub makes the update commit a little after it answers
+
+
+def _mq_load():
+    q = load_json(MERGE_FILE, {})
+    return q if isinstance(q, dict) else {}
+
+
+def _mq_save(q):
+    save_json(MERGE_FILE, q)
+
+
+def merge_queue_view(repo, n):
+    """What the dashboard is doing with a Merge tap on this PR, for the PR's row; None when nothing."""
+    with _mq_lock:
+        e = _mq_load().get(f"{repo}#{n}")
+    if not e:
+        return None
+    return {"state": e.get("state"), "note": e.get("note"), "at": e.get("at"), "done": bool(e.get("done_at"))}
+
+
+def _mq_step(e, token):
+    """Move one waiting merge on by one step. Returns (state, message) when it has ended, else None."""
+    repo, n = e["repo"], e["number"]
+    pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
+    if pr.get("merged"):
+        return "merged", "Merged."
+    if pr["state"] != "open":
+        return "stopped", "Not merged: the PR was closed."
+    head = pr["head"]["sha"]
+    if head != e["sha"]:
+        # the only change allowed is GitHub's own update with main: a commit whose parents are the commit
+        # Mani pressed Merge on and a commit on main
+        parents = [x["sha"] for x in gh_get(f"repos/{full(repo)}/commits/{head}", token).get("parents", [])]
+        if e.get("updating") and len(parents) == 2 and parents[0] == e["sha"] and on_main_history(repo, parents[1], token):
+            e.update(sha=head, updating=False)
+        else:
+            return "stopped", "Not merged: the PR got new changes after you pressed Merge. Look at them, then press Merge again."
+    if pr.get("draft"):
+        return "stopped", "Not merged: it's a draft."
+    if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
+        return "stopped", "Not merged: it conflicts with main. Ask Claude to fix the conflicts, then press Merge again."
+    behind = gh_get(f"repos/{full(repo)}/compare/{pr['base']['ref']}...{head}", token).get("behind_by", 0)
+    if behind > 0:
+        if e.get("updating") and time.time() - e.get("updated_at", 0) < MQ_UPDATE_WAIT:
+            return None
+        code, res = gh_send("PUT", f"repos/{full(repo)}/pulls/{n}/update-branch", token, {"expected_head_sha": head})
+        if code != 202:
+            return "stopped", "Not merged: it couldn't be brought up to date with main: " + str(res.get("message"))
+        e.update(updating=True, updated_at=time.time(), state="updating",
+                 note="Bringing it up to date with main. Then the merge gate checks it again, and it merges by itself.")
+        return None
+    cstate, _ = checks_summary(repo, head, token)
+    if cstate == "failing":
+        return "stopped", ("Not merged: the merge gate found problems on the current commit "
+                           "(screenshots, build, tests or Claude review). Open it to see what failed.")
+    if cstate != "passing" or pr.get("mergeable") is None:
+        e.update(state="checking", note="The merge gate is checking it (screenshots, build, tests and Claude review). "
+                                        "It merges by itself when they pass.")
+        return None
+    if pr.get("mergeable_state") == "blocked":
+        return "stopped", "Not merged: branch protection rules block it (required reviews or checks)."
+    code, res = gh_send("PUT", f"repos/{full(repo)}/pulls/{n}/merge", token, {"merge_method": "squash", "sha": head})
+    if code != 200:
+        e["tries"] = e.get("tries", 0) + 1
+        if e["tries"] >= 5:
+            return "stopped", "Not merged: GitHub refused the merge: " + str(res.get("message"))
+        return None
+    msg = "Merged (squash)."
+    if pr["head"].get("repo") and pr["head"]["repo"].get("full_name") == full(repo):
+        from urllib.parse import quote
+        dc, dres = gh_send("DELETE", f"repos/{full(repo)}/git/refs/heads/{quote(pr['head']['ref'])}", token)
+        msg += " Branch deleted." if dc == 204 else f" Branch not deleted: {dres.get('message')}"
+    return "merged", msg
+
+
+def merge_queue_run(only_repo=None):
+    """One pass over the waiting merges: per app, move the oldest on; the others wait their turn."""
+    token = token_cached()
+    with _mq_lock:
+        q, now = _mq_load(), time.time()
+        for k, e in list(q.items()):
+            if e.get("done_at") and now - e["done_at"] > MQ_KEEP_DONE:
+                del q[k]
+        by_repo = {}
+        for e in sorted(q.values(), key=lambda x: x.get("at", 0)):
+            if not e.get("done_at") and (not only_repo or e["repo"] == only_repo):
+                by_repo.setdefault(e["repo"], []).append(e)
+        for es in by_repo.values():
+            while es:
+                e = es[0]
+                try:
+                    end = _mq_step(e, token)
+                except Exception:  # noqa: BLE001
+                    end = None
+                    e["note"] = "Couldn't reach GitHub just now. Trying again in a moment."
+                if not end and now - e.get("at", now) > MQ_GIVE_UP:
+                    end = ("stopped", "Not merged: still not ready after a day. Press Merge again to keep waiting.")
+                if not end:
+                    for w in es[1:]:
+                        w.update(state="waiting", note=f"Waits for PR #{e['number']} to merge first, because each merge changes main.")
+                    break
+                e.update(state=end[0], note=end[1], done_at=time.time())
+                _pr_cache.pop((e["repo"], e["number"]), None)
+                es.pop(0)
+        _mq_save(q)
+
+
+def merge_queue_loop():
+    while True:
+        try:
+            if _mq_load():
+                merge_queue_run()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(30)
+
+
+def merge_request(repo, n, token):
+    """Mani pressed Merge: merge now if it can, or keep the tap and merge when the checks pass."""
+    pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
+    cstate, _ = checks_summary(repo, pr["head"]["sha"], token)
+    reason = merge_block_reason(pr, cstate)
+    # these don't fix themselves by waiting
+    if reason and (pr.get("merged") or pr["state"] != "open" or pr.get("draft") or cstate == "failing"
+                   or pr.get("mergeable") is False or pr.get("mergeable_state") in ("dirty", "blocked")):
+        return 409, {"message": "Not merged: " + reason}
+    k = f"{repo}#{n}"
+    with _mq_lock:
+        q = _mq_load()
+        if k in q and not q[k].get("done_at"):
+            return 202, {"message": "Already waiting to merge. " + (q[k].get("note") or ""), "queued": True}
+        q[k] = {"repo": repo, "number": n, "sha": pr["head"]["sha"], "at": time.time(), "state": "checking",
+                "note": "Waiting to merge."}
+        _mq_save(q)
+        merge_queue_run(only_repo=repo)
+        e = _mq_load().get(k) or {}
+    if e.get("state") == "merged":
+        return 200, {"message": e.get("note") or "Merged."}
+    if e.get("state") == "stopped":
+        return 409, {"message": e.get("note")}
+    return 202, {"message": "It merges by itself when the checks pass. " + (e.get("note") or ""), "queued": True}
+
+
 def act(body):
     """Merge / close / comment. Only from the dashboard page, only after Mani confirmed in the page."""
     token = token_cached()
@@ -857,33 +1011,15 @@ def act(body):
         where = "GitHub's machines" if gate.github_gate(repo, token) else "The PC"
         return 200, {"message": f"{where} will check this PR again (screenshots, build, tests and Claude review)."}
     if action == "merge":
-        pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
-        cstate, _ = checks_summary(repo, pr["head"]["sha"], token)
-        reason = merge_block_reason(pr, cstate)
-        if reason:
-            return 409, {"message": "Not merged: " + reason}
-        # main moved on since the checks ran: bring the PR up to date so the gate checks the combined code
-        base_now = gh_get(f"repos/{full(repo)}/compare/{pr['base']['ref']}...{pr['head']['sha']}", token)
-        if base_now.get("behind_by", 0) > 0:
-            uc, ures = gh_send("PUT", f"repos/{full(repo)}/pulls/{n}/update-branch", token,
-                               {"expected_head_sha": pr["head"]["sha"]})
-            if uc != 202:
-                return 409, {"message": "Not merged: main has new commits and the PR could not be updated: "
-                             + str(ures.get("message"))}
-            return 409, {"message": "Not merged yet: main had new commits, so the PR was updated with them. "
-                         "The PC checks the updated PR again; merge when both checks are green."}
-        code, res = gh_send("PUT", f"repos/{full(repo)}/pulls/{n}/merge", token,
-                            {"merge_method": "squash", "sha": pr["head"]["sha"]})
-        if code == 409:
-            return 409, {"message": "Not merged: the PR changed while merging. Wait for the checks on the new commit."}
-        if code != 200:
-            return code, {"message": "Merge failed: " + str(res.get("message"))}
-        msg = "Merged (squash)."
-        if pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == full(repo):
-            from urllib.parse import quote
-            dc, dres = gh_send("DELETE", f"repos/{full(repo)}/git/refs/heads/{quote(pr['head']['ref'])}", token)
-            msg += " Branch deleted." if dc == 204 else f" Branch not deleted: {dres.get('message')}"
-        return 200, {"message": msg}
+        return merge_request(repo, n, token)
+    if action == "merge_cancel":
+        with _mq_lock:
+            q = _mq_load()
+            e = q.pop(f"{repo}#{n}", None)
+            _mq_save(q)
+        waiting = e and not e.get("done_at")
+        return 200, {"message": "Stopped. It won't merge by itself; press Merge again when you want it." if waiting
+                     else "Nothing was waiting to merge."}
     return 400, {"message": "unknown action"}
 
 
@@ -3089,6 +3225,7 @@ def main():
     threading.Thread(target=install_queue_tool, daemon=True).start()   # heavy builds take turns through it
     threading.Thread(target=refresher, daemon=True).start()
     threading.Thread(target=watchdog_loop, daemon=True).start()
+    threading.Thread(target=merge_queue_loop, daemon=True).start()   # Merge taps waiting for green checks
     sys.modules.setdefault("server", sys.modules[__name__])   # gate.py's "import server" must get this module, not a 2nd copy
     import gate
     gate.start()   # merge gate: checks open PRs in WSL and posts ci-ok / ai-review statuses
