@@ -1061,9 +1061,21 @@ def task_stage(run_, live_lines=None):
 REL_STAGES = ["Setup", "Web build", "Signed AAB", "Bundle check", "Upload to Play", "Tester link", "Done"]
 
 
-def is_release_wf(name):
+RELEASE_FILES = ("play-release.yml", "play-promote.yml", "live-deploy.yml")
+
+
+def is_release_wf(name, path=""):
+    """A Play release, promote or live deploy run. GitHub puts the run's own title in "name" when the workflow sets
+    run-name (a test build is named "Test build (nothing uploaded)"), so the workflow file decides first."""
+    if (path or "").rsplit("/", 1)[-1] in RELEASE_FILES:
+        return True
     n = (name or "").lower()
     return "play store" in n or "play-release" in n or "play release" in n or "promote" in n or "live deploy" in n
+
+
+def on_github(runner):
+    """True when a job runs on one of GitHub's own machines (not a worker on the PC)."""
+    return bool(runner) and runner.startswith(("GitHub Actions", "Hosted Agent"))
 
 
 def is_test_build(r):
@@ -1541,7 +1553,8 @@ def flows():
     now_ = datetime.now(timezone.utc)
     for repo, runs in fresh_runs.items():
         for r in runs:
-            rel = is_release_wf(r["name"])
+            rel = is_release_wf(r["name"], r.get("path"))
+            wf_name = ((r.get("path") or "") + " " + r["name"]).lower()
             if r["status"] == "completed" and not (rel and (now_ - parse_time(r["updated_at"])).total_seconds() < 900):
                 continue
             if rel:
@@ -1558,7 +1571,7 @@ def flows():
                 tasks.append({"lane": "release", "id": r["id"], "repo": repo, "workflow": r["name"],
                               "title": (r.get("head_commit") or {}).get("message", "").split("\n")[0][:120] or r.get("display_title"),
                               "commit": r["head_sha"][:7], "runner": runner, "status": r["status"], "conclusion": r["conclusion"],
-                              "rel_stage": idx, "step": step, "failed": failed, "label": "Promoting release" if "promote" in r["name"].lower() else "Deploying live" if "live deploy" in r["name"].lower()
+                              "rel_stage": idx, "step": step, "failed": failed, "label": "Promoting release" if "promote" in wf_name else "Deploying live" if ("live deploy" in wf_name or DEPLOY_WF in wf_name)
                               else "Test build (nothing uploaded)" if is_test_build(r) else "Building release",
                               "detail": step, "claude": False, "claude_now": False, "stage": 3, "link": None,
                               "created_at": r["created_at"], "running_s": int((end - started).total_seconds()), "url": r["html_url"],
@@ -1619,6 +1632,9 @@ def flows():
 
     # runner and GitHub disagree? trust the runner and say GitHub is behind
     for t in tasks:
+        if on_github(t.get("runner")):
+            t["where"] = "github"      # nothing on the PC to compare with: GitHub's own steps are the status
+            continue
         if t.get("lane") != "release" and not t.get("agent") and t["runner"] and t["status"] == "in_progress" and wsl_up and t["runner"] not in probe["busy"]:
             t.update(stage=4, label="Finishing", sub="The PC finished this job", detail="the PC finished this job; GitHub hasn't caught up yet",
                      gh_delayed=True, claude_step=False, ev_src="PC: no job process on " + t["runner"], ev_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
