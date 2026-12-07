@@ -138,17 +138,19 @@ const ok = (j, name, pass, info) => results.push({ j, name, pass: !!pass, info: 
   await page.evaluate(() => go('live')); await sleep(300);
   const cards = await page.$$eval('#releases .rel', cs => cs.map(c => ({ repo: c.querySelector('.repo').textContent, why: c.querySelector('.why')?.textContent || '', pubDisabled: c.querySelector('[data-publish]').disabled })));
   for (const c of cards) ok(4, `card ${c.repo}`, c.pubDisabled ? c.why.length > 5 : true, `${c.pubDisabled ? 'disabled: ' + c.why : 'enabled'}`);
-  ok(4, 'a card for each of the 4 apps', cards.length === 4, cards.map(c => c.repo).join(', '));
+  ok(4, 'a card for each app with releases', cards.length === snap.releases.length && cards.length >= 4, `${cards.length} cards for ${snap.releases.length} apps: ` + cards.map(c => c.repo).join(', '));
   await page.$eval('#relPanel', e => e.scrollIntoView()); await shot('j4-release-cards');
   // enabled path with page-only data
   await page.evaluate(() => { window.render = () => {}; last.snapshot.releases = last.snapshot.releases.map(r => ({ ...r, on_main: true, has_promote: true, block: null, in_progress: false })); renderReleases(); });
-  await page.click('[data-publish="Lapi"]'); await sleep(300);
+  await page.click('[data-publish="Lapi"]');
+  // the first Publish reads the app history before it asks (about 10 s when that is not cached), so wait for the question itself
+  await page.waitForFunction(() => document.getElementById('askDlg').open && /Publish Lapi/.test(document.getElementById('askTitle').textContent), null, { timeout: 90000 }); await sleep(300);
   const lapiTxt = await page.innerHTML('#askText');
   ok(4, 'Lapi publish confirm has the Lapi rule', /Lapi rule: nothing deploys without Mani/.test(lapiTxt), '');
   ok(4, 'publish confirm shows commit and track', /Commit:/.test(lapiTxt) && /Track:/.test(lapiTxt), '');
   await shot('j4-lapi-confirm'); await page.click('#askNo'); await sleep(200);
   await page.selectOption('[data-track="muddy-paws-spa"]', 'alpha').catch(() => {});
-  await page.click('[data-publish="muddy-paws-spa"]'); await sleep(300);
+  await page.click('[data-publish="muddy-paws-spa"]'); await page.waitForFunction(() => document.getElementById('askDlg').open && /muddy-paws-spa/.test(document.getElementById('askTitle').textContent), null, { timeout: 90000 }); await sleep(300);
   ok(4, 'alpha confirm says internal + alpha', /internal \+ alpha/i.test(await page.innerHTML('#askText')) && /Internal \+ Alpha/.test(await page.textContent('#askTitle')), await page.textContent('#askTitle'));
   await shot('j4-alpha-confirm'); await page.click('#askNo'); await sleep(200);
   await page.click('[data-promote="Book"]'); await sleep(300); await page.selectOption('#pmTo', 'production'); await page.click('#askYes'); await sleep(300);

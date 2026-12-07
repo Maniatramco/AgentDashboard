@@ -885,6 +885,352 @@
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
   }
+
+  /* ===== Workshop redesign, exact layouts (shell, Live) ===== */
+  html { --ac: var(--accent); }
+  @keyframes ws-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  @keyframes ws-rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+  @keyframes ws-focus{from{opacity:0;filter:blur(16px);transform:scale(1.05)}to{opacity:1;filter:blur(0);transform:none}}
+  @keyframes ws-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+  @keyframes ws-tall{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+  @keyframes ws-flow{from{background-position:200% 0}to{background-position:0 0}}
+  @keyframes ws-ping{0%{transform:scale(1);opacity:.7}100%{transform:scale(3.2);opacity:0}}
+  @keyframes ws-glow{0%,100%{box-shadow:0 0 0 1px transparent,0 18px 50px -30px var(--ac)}50%{box-shadow:0 0 0 1px var(--ac),0 22px 70px -24px var(--ac)}}
+  @keyframes ws-drift{0%,100%{transform:translate(0,0)}50%{transform:translate(90px,24px)}}
+  @keyframes ws-pack{0%{left:0;opacity:0;transform:scale(.4)}12%{opacity:1;transform:scale(1)}88%{opacity:1;transform:scale(1)}100%{left:calc(100% - 8px);opacity:0;transform:scale(.4)}}
+  @keyframes ws-spin{to{transform:rotate(360deg)}}
+  @keyframes ws-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+  @keyframes ws-pop{0%{opacity:0;transform:scale(.5)}70%{transform:scale(1.08)}100%{opacity:1;transform:scale(1)}}
+  @keyframes ws-blink{50%{opacity:0}}
+  @keyframes ws-sheen{0%,65%{transform:translateX(-130%) skewX(-18deg)}100%{transform:translateX(420%) skewX(-18deg)}}
+  @keyframes ws-orbit{to{transform:rotate(360deg)}}
+  @keyframes ws-wave{0%{transform:scale(.5);opacity:.7}100%{transform:scale(2.6);opacity:0}}
+  @property --v{syntax:'<number>';inherits:false;initial-value:0}
+  @keyframes ws-gauge{from{--v:0}}
+  .ws-node{position:relative;animation:ws-pop .55s cubic-bezier(.2,.8,.2,1) both}
+  .ws-ring::before{content:"";position:absolute;inset:-5px;border-radius:50%;background:conic-gradient(var(--ac),transparent 75%);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#000 calc(100% - 3px));mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#000 calc(100% - 3px));animation:ws-spin 1.2s linear infinite}
+  .ws-float svg{animation:ws-float 2.4s ease-in-out infinite}
+  .ws-pack{position:absolute;top:-3px;left:0;width:8px;height:8px;border-radius:50%;background:var(--ac);box-shadow:0 0 12px var(--ac);animation:ws-pack 1.8s cubic-bezier(.4,0,.6,1) infinite}
+  .ws-caret{animation:ws-blink 1s steps(1) infinite}
+  .ws-line{animation:ws-rise .35s ease-out both}
+  .ws-rise{animation:ws-focus .95s cubic-bezier(.2,.8,.2,1) both}
+  .ws-bar{transform-origin:left;animation:ws-grow .5s cubic-bezier(.2,.8,.2,1) both}
+  .ws-col{transform-origin:bottom;animation:ws-tall .6s cubic-bezier(.2,.8,.2,1) both}
+  .ws-now{background-size:200% 100%!important;animation:ws-grow .5s cubic-bezier(.2,.8,.2,1) both,ws-flow 1.4s linear infinite}
+  .ws-dot{position:relative}.ws-dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:inherit;animation:ws-ping 1.8s ease-out infinite}
+  .ws-live{animation:ws-rise .6s cubic-bezier(.2,.8,.2,1) both,ws-glow 3.2s ease-in-out .6s infinite}
+  .ws-aura{animation:ws-drift 14s ease-in-out infinite}
+  .ws-tw{animation:ws-pulse 3.4s ease-in-out infinite}
+  .ws-mini{background:linear-gradient(90deg,var(--ac),#fff,var(--ac));background-size:200% 100%;animation:ws-flow 1.4s linear infinite}
+  .ws-sheen{position:absolute;top:0;bottom:0;left:0;width:30%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.09),transparent);animation:ws-sheen 6s ease-in-out infinite;pointer-events:none}
+  .ws-orbit{animation:ws-orbit 48s linear infinite}
+  .ws-wave{animation:ws-wave 3.6s ease-out infinite}
+  .ws-step{transition:border-color .2s,transform .18s}.ws-step:hover{transform:translateY(-2px)}
+  .ws-row{transition:background .18s,transform .18s,border-color .18s}
+  .ws-row:hover{transform:translateY(-2px);border-color:var(--accent-border)!important;background:rgba(255,255,255,.08)!important}
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+  /* ground: soft drifting lights behind the content */
+  body { background: var(--canvas); }
+  .bokeh { position: fixed; inset: 0 0 0 232px; overflow: hidden; pointer-events: none; z-index: 0; }
+  :root[data-theme="light"] .bokeh { opacity: .3; }
+  .shell > div:last-child { position: relative; }
+  main, .top { position: relative; z-index: 1; }
+  .top { position: sticky; z-index: 10; }
+
+  /* side menu */
+  nav.side { background: #0C0816; -webkit-backdrop-filter: none; backdrop-filter: none; padding: 20px 14px; display: flex; flex-direction: column; gap: 22px; overflow-y: auto; border-right: 1px solid var(--line); z-index: 2; }
+  :root[data-theme="light"] nav.side { background: #fbf9fd; }
+  .brand { padding: 0 8px; gap: 11px; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+  .brand-mark { width: 36px; height: 36px; box-shadow: none; flex: none; }
+  .brand-mark svg.i { width: 19px; height: 19px; stroke-width: 2; }
+  .brand b { font-weight: 700; font-size: 15px; letter-spacing: 0; line-height: 1.45; }
+  .navgroup { display: flex; flex-direction: column; gap: 2px; }
+  .navlabel { padding: 0 12px 6px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .navbtn { position: relative; height: auto; min-height: 44px; width: 100%; gap: 12px; padding: 0 12px; border-radius: 10px; font-size: 14px; color: var(--ink-2); font-weight: 500; overflow: visible; flex: none; }
+  .navbtn svg.i { color: var(--muted); width: 17px; height: 17px; }
+  .navbtn .lbl { flex: 1; text-align: left; }
+  .navbtn:hover { background: rgba(255,255,255,.07); transform: translateX(3px); }
+  :root[data-theme="light"] .navbtn:hover { background: var(--idle-bg); }
+  .navbtn.on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--ink); font-weight: 600; box-shadow: none; }
+  .navbtn.on svg.i { color: var(--accent); }
+  .navbtn.on::before { content: ""; position: absolute; left: -14px; top: 12px; width: 4px; height: 20px; border-radius: 0 4px 4px 0; background: var(--accent); }
+  .navbtn .count, .navbtn.on .count { margin-left: 0; min-width: 22px; height: auto; padding: 2px 7px; background: rgba(255,255,255,.07); color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.45; }
+  :root[data-theme="light"] .navbtn .count { background: var(--idle-bg); }
+  .navbtn .count.hot, .navbtn.on .count.hot { background: var(--accent-wash); color: var(--ink); }
+  .navbtn .count.plain, .navbtn.on .count.plain { background: none; padding: 0; font-weight: 400; }
+  .navlive { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .navlive.off { background: var(--muted); } .navlive.off::after { display: none; }
+  .sidenow { display: flex; flex-direction: column; gap: 9px; padding: 14px; border-radius: 18px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.1); color: var(--ink); text-align: left; font: inherit; cursor: pointer; transition: transform .2s, border-color .2s, box-shadow .2s; }
+  .sidenow:hover { transform: translateY(-3px); border-color: var(--accent-border); box-shadow: 0 18px 40px -28px var(--accent); }
+  .sidenow .lab { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .sidenow .lab i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .sidenow b { font-weight: 600; } .sidenow .d { font-size: 12.5px; color: var(--ink-2); }
+  .sidenow .bar { height: 4px; border-radius: 3px; background: var(--idle-bg); overflow: hidden; display: flex; }
+  .sidenow .bar i { width: 100%; border-radius: 3px; }
+  .navfoot { margin-top: auto; padding: 0 8px; display: flex; flex-wrap: wrap; gap: 8px 12px; font-size: 12px; color: var(--muted); }
+  .navfoot span { display: flex; align-items: center; gap: 5px; }
+  kbd { font-size: 11px; padding: 2px 6px; }
+
+  /* top bar */
+  .top { padding: 14px 32px; gap: 12px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--canvas) 84%, transparent); flex-wrap: wrap; }
+  .top h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  header.top .ctxbar { min-height: 44px; padding: 0 14px; gap: 9px; font-weight: 500; color: var(--ink); max-width: 320px; flex: 0 1 auto; }
+  header.top .ctxbar svg.i { color: var(--muted); width: 16px; height: 16px; flex: none; }
+  header.top .search { flex: 1 1 280px; max-width: 520px; width: auto; min-height: 44px; padding: 0 12px; gap: 10px; justify-content: flex-start; background: rgba(255,255,255,.055); border-color: rgba(255,255,255,.1); color: var(--muted); }
+  :root[data-theme="light"] header.top .search { background: var(--surface); border-color: var(--line-2); }
+  header.top .search span { display: block; flex: 1; text-align: left; } header.top .search kbd { display: inline-block; }
+  header.top .icon-btn { width: 44px; height: 44px; min-height: 44px; border-radius: 999px; color: var(--ink-2); justify-content: center; padding: 0; }
+  header.top .icon-btn svg.i { width: 18px; height: 18px; }
+  header.top .btn.newtask { min-height: 44px; padding: 0 16px; font-size: 14px; gap: 8px; }
+  header.top #verBtn { min-height: 44px; color: var(--ink-2); }
+  .top .right { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+  /* page */
+  main { max-width: 1120px; margin: 0; padding: 28px 32px 48px; gap: 22px; display: flex; flex-direction: column; }
+  body[data-view="dash"] main { max-width: 1280px; }
+  .view { gap: 22px; } .view.on { display: flex; flex-direction: column; }
+  .view[data-v="live"] { gap: 28px; }
+  .view.on > * { animation: ws-focus .95s cubic-bezier(.2,.8,.2,1) both; }
+  .view.on > *:nth-child(2) { animation-delay: .06s; } .view.on > *:nth-child(3) { animation-delay: .12s; }
+  .view.on > *:nth-child(4) { animation-delay: .18s; } .view.on > *:nth-child(5) { animation-delay: .24s; } .view.on > *:nth-child(n+6) { animation-delay: .3s; }
+  .first-load .kpi, .first-load .panel { animation: none; }
+  .vhead { align-items: flex-start; }
+  .vhead p { text-wrap: pretty; }
+  .secttl { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .sq { flex: none; display: inline-block; width: 9px; height: 9px; border-radius: 3px; background: var(--rc, var(--muted)); }
+  .monot { font-family: var(--mono); font-size: 12px; }
+
+  /* Live: title, runner state in the serif voice, Start / Stop */
+  .livehead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+  .livehead h2 { margin: 0; font-size: 36px; font-weight: 500; letter-spacing: -.03em; line-height: 1.1; }
+  .livehead .health { height: auto; min-height: 0; padding: 0; background: none !important; border: 0; color: var(--ink-2) !important; font-family: var(--serif); font-style: italic; font-size: 22px; font-weight: 400; gap: 8px; white-space: normal; }
+  .livehead .health::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); animation: ws-pulse 1.8s ease-in-out infinite; }
+  .livehead .health.warn::before { background: var(--queue); } .livehead .health.bad::before { background: var(--fail); } .livehead .health.idle::before { background: var(--muted); animation: none; }
+  .segbtn { margin-left: auto; display: flex; border: 1px solid var(--line-2); border-radius: 999px; overflow: hidden; }
+  .segbtn .btn, .segbtn .btn.good, .segbtn .btn.danger { min-height: 44px; border: 0; border-radius: 0; background: transparent; color: var(--ink); font-weight: 500; padding: 0 16px; gap: 8px; font-size: 14px; }
+  .segbtn .btn + .btn { border-left: 1px solid var(--line-2); }
+  .segbtn .btn svg.i { width: 14px; height: 14px; fill: currentColor; }
+  .segbtn #btnStart svg.i { color: var(--ok); } .segbtn #btnStop svg.i { color: #FF8C7A; }
+  .segbtn .btn:hover:not(:disabled) { filter: brightness(1.15); transform: none; background: var(--idle-bg); }
+
+  /* KPI tiles */
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)) !important; gap: 12px; }
+  .kpi { padding: 16px 18px; border-radius: 18px; display: flex; flex-direction: column; gap: 4px; height: auto; color: var(--ink); }
+  .kpi .k-label { font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--muted); gap: 7px; }
+  .kpi .k-label svg { display: none; }
+  .kpi .k-label i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .kpi .k-value { font-size: 30px; font-weight: 500; letter-spacing: -.03em; line-height: 1.1; margin: 0; }
+  .kpi .k-sub { font-size: 12px; display: block !important; white-space: normal; color: var(--muted); }
+  .kpi .spark, .kpi .bar { display: none; }
+  .kpis .kpi { animation: ws-focus .95s cubic-bezier(.2,.8,.2,1) both; }
+  .kpis .kpi:nth-child(1) { animation-delay: .05s; } .kpis .kpi:nth-child(2) { animation-delay: .1s; } .kpis .kpi:nth-child(3) { animation-delay: .15s; }
+  .kpis .kpi:nth-child(4) { animation-delay: .2s; } .kpis .kpi:nth-child(5) { animation-delay: .25s; } .kpis .kpi:nth-child(6) { animation-delay: .3s; }
+
+  /* Coordinator card */
+  .panel.coord { padding: 22px; display: flex; flex-direction: column; gap: 16px; border-radius: 20px; }
+  .coord .phead { padding: 0; gap: 8px 14px; }
+  .coord .phead > svg { display: none; }
+  .coord .phead h3 { font-size: 18px; font-weight: 600; }
+  .coord .cdesc { margin: 0; font-size: 13.5px; color: var(--ink-2); text-wrap: pretty; }
+  .cmem { font-size: 13px; gap: 10px; color: var(--muted); font-weight: 400 !important; }
+  .cmem .bar { width: 140px; height: 6px; }
+  .cmem .bar i { background: var(--accent); transform-origin: left; animation: ws-grow .5s cubic-bezier(.2,.8,.2,1) .4s both; }
+  .cmem b { font-family: var(--mono); font-weight: 400; color: var(--ink); }
+  .cflow { grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px; padding: 0; }
+  .carrow { display: none; }
+  .ccol { box-sizing: border-box; padding: 14px 16px; border-radius: 14px; background: rgba(255,255,255,.04); border: 1px solid var(--line); gap: 8px; margin: 0; }
+  :root[data-theme="light"] .ccol { background: var(--surface); }
+  .ccol .ctitle { font-size: 12px; font-weight: 600; letter-spacing: .06em; }
+  .cstack { min-height: 0; gap: 8px; max-height: 236px; overflow: auto; }
+  .cempty { border: 0; padding: 0; text-align: left; font-size: 13px; }
+  .ccard, .ccard.now, .ccard.d { border: 0; background: none; padding: 0; border-radius: 0; box-shadow: none; }
+  .ccard + .ccard { padding-top: 8px; border-top: 1px solid var(--line); }
+  .ccard .cw, .ccard.now .cw { font-size: 14px; font-weight: 500; }
+  .ccard .cm { font-size: 12px; }
+  .ccard.d .ic { width: 16px; height: 16px; font-size: 10px; color: var(--on-accent); }
+  .ccard.now .live { width: 7px; height: 7px; background: var(--accent); }
+  .cworkers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .cworkers .dots { display: flex; gap: 6px; }
+  .cworkers .dots i { width: 14px; height: 14px; box-sizing: border-box; border-radius: 50%; border: 1px solid rgba(61,214,140,.6); background: rgba(61,214,140,.18); }
+  .cworkers .dots i.busy { border-color: var(--accent); background: var(--accent); }
+  .cworkers .n { font-size: 13px; color: var(--muted); }
+  .clogwrap { display: flex; flex-direction: column; gap: 8px; }
+  #cLog { list-style: none; margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--ws-well); border: 1px solid rgba(255,255,255,.09); font: 12.5px/1.7 var(--mono); color: #d2cce0; max-height: 190px; overflow: auto; display: block; }
+  #cLog li { display: flex; gap: 14px; font-size: 12.5px; color: #d2cce0; animation: ws-rise .35s ease-out both; }
+  #cLog li time { color: #8f88a6; white-space: nowrap; }
+
+  /* what is running: no outer panel, a label and the cards */
+  .panel.hero { background: none; border: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; display: flex; flex-direction: column; gap: 12px; border-radius: 0; }
+  .hero::before { display: none; }
+  .hero > .phead { padding: 0; }
+  .hero > .phead h3, .hero .phead h3 { font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .quietrow { margin: 0; padding: 16px 20px; border: 1px solid var(--line); border-radius: 18px; background: rgba(255,255,255,.04); }
+  .lanehead { padding: 0; font: 600 12px/1.45 var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .lanehead svg { display: none; }
+  .lanehead .lopen { text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 13px; }
+  #claudeLane, #relLane { display: flex; flex-direction: column; gap: 12px; }
+  #claudeLane .flow { padding: 22px; border: 1px solid var(--line); border-radius: 20px; background: var(--ws-card); }
+  #relLane .flow3 { display: none !important; }
+  .tasks { padding: 0; gap: 12px; }
+  .task { border-left-width: 1px; border-radius: 18px; padding: 16px 20px; background: rgba(255,255,255,.04); }
+  .row::before { display: none; }
+
+  /* the release that is running */
+  .relhero { position: relative; overflow: hidden; background: rgba(255,255,255,.055); border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent); border-radius: 20px; padding: 24px; display: flex; flex-direction: column; gap: 22px; animation-delay: .08s, .7s; }
+  :root[data-theme="light"] .relhero { background: var(--surface); }
+  .relhero.failed { border-color: color-mix(in srgb, var(--fail) 50%, transparent); animation: ws-rise .6s cubic-bezier(.2,.8,.2,1) both; }
+  .rh-top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 24px; }
+  .rh-id { flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .rh-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--muted); }
+  .rh-meta .sq { width: 10px; height: 10px; } .rh-meta b { color: var(--ink); font-weight: 600; }
+  .rh-id h3 { margin: 0; font-size: 19px; font-weight: 600; line-height: 1.3; text-wrap: pretty; letter-spacing: 0; }
+  .rh-id h3 span { color: var(--muted); font-weight: 500; }
+  .rh-time { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 12px; color: var(--muted); }
+  .rh-time .big { font-family: var(--mono); font-size: 24px; font-weight: 500; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .rh-flow { display: flex; align-items: flex-start; padding: 6px 0 2px; }
+  .rh-node { flex: 0 1 170px; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+  .rh-node b { font-weight: 600; } .rh-node > span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .rh-node .disc { width: 56px; height: 56px; box-sizing: border-box; border-radius: 50%; background: rgba(255,255,255,.08); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center; }
+  :root[data-theme="light"] .rh-node .disc { background: var(--raised); }
+  .rh-node .disc.done { border-color: #2A7F5C; } .rh-node .disc.ws-ring { border-color: transparent; } .rh-node .disc.bad { border-color: var(--fail); }
+  .rh-node .disc .sq { width: 22px; height: 22px; border-radius: 6px; }
+  .rh-node .disc svg { width: 26px; height: 26px; }
+  .rh-line { flex: 1 1 40px; min-width: 24px; height: 2px; margin-top: 28px; position: relative; background: var(--line-2); }
+  .rh-line .fill { position: absolute; inset: 0; background: var(--ok); animation-delay: .35s; animation-duration: .7s; }
+  .rh-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 14px 6px; }
+  .rh-steps li { min-width: 0; }
+  .rh-steps button { width: 100%; min-height: 44px; display: flex; flex-direction: column; gap: 9px; padding: 0 0 9px; background: transparent; border: 0; border-bottom: 2px solid transparent; text-align: left; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+  .rh-steps button[aria-pressed="true"] { border-bottom-color: var(--accent); }
+  .rh-steps .bar { height: 5px; border-radius: 3px; background: rgba(255,255,255,.13); }
+  :root[data-theme="light"] .rh-steps .bar { background: var(--idle-bg); }
+  .rh-steps .done { color: var(--ink-2); } .rh-steps .done .bar { background: var(--ok); }
+  .rh-steps .now { color: var(--ink); font-weight: 600; } .rh-steps .now .bar { background: linear-gradient(90deg, var(--accent) 0%, #fff 50%, var(--accent) 100%); }
+  .rh-steps .fail { color: var(--fail); font-weight: 600; } .rh-steps .fail .bar { background: var(--fail); }
+  .rh-steps .lab { display: flex; align-items: center; gap: 6px; }
+  .rh-steps .lab svg { width: 12px; height: 12px; color: var(--ok); flex: none; }
+  .rh-log { background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.09); border-radius: 10px; overflow: hidden; color: #f3eef9; }
+  .rh-loghead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-bottom: 1px solid rgba(255,255,255,.09); font-size: 12.5px; }
+  .rh-loghead svg { width: 14px; height: 14px; color: #a9a3bd; } .rh-loghead b { font-weight: 600; }
+  .rh-loghead .st.done { color: #5fe3a4; } .rh-loghead .st.wait { color: #a9a3bd; } .rh-loghead .st.fail { color: #ff9d8f; }
+  .rh-loghead .hint { margin-left: auto; color: #a9a3bd; }
+  .rh-lines { box-sizing: border-box; min-height: 148px; max-height: 260px; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 7px; font: 12.5px/1.5 var(--mono); }
+  .rh-lines > div { display: flex; gap: 14px; min-width: 0; }
+  .rh-lines .n { color: #8f88a6; min-width: 16px; text-align: right; } .rh-lines .x { color: #d2cce0; overflow-wrap: anywhere; } .rh-lines .x.dim { color: #a9a3bd; } .rh-lines .x.err { color: #ff9d8f; }
+  .rh-lines .ws-caret { margin-left: 30px; width: 8px; height: 15px; background: var(--accent); flex: none; }
+  .rh-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding-top: 18px; border-top: 1px solid var(--line-2); }
+  .rh-foot .nowl { display: flex; align-items: center; gap: 9px; font-weight: 500; }
+  .rh-foot .nowl i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .rh-foot .next { color: var(--muted); }
+  .rh-foot .btn { margin-left: auto; }
+  .donerow { background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 18px; padding: 16px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; color: var(--ink); cursor: pointer; }
+  :root[data-theme="light"] .donerow { background: var(--surface); }
+  .donerow .rh-id { flex: 1 1 340px; gap: 5px; }
+  .donerow .t { font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .donerow .ticks { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
+  .donerow .ticks span { display: flex; gap: 3px; }
+  .donerow .ticks i { width: 14px; height: 5px; border-radius: 3px; background: #2A7F5C; transform-origin: left; animation: ws-grow .5s cubic-bezier(.2,.8,.2,1) both; }
+  .donerow .ticks i.off { background: var(--idle-bg); } .donerow .ticks i.bad { background: var(--fail); }
+  .donerow > svg { width: 16px; height: 16px; color: var(--muted); flex: none; }
+  .pill { padding: 4px 10px; }
+
+  /* ===== Workshop redesign, exact layouts (Dashboard, Workflows, Runners, PC health) ===== */
+  :root { --ws-disc: #ffffff; --ws-hot: #c0362b; }
+  :root:not([data-theme="light"]) { --ws-disc: #0e0a17; --ws-hot: #ff6b5e; }
+  .ws-gauge{background:conic-gradient(var(--gc,var(--ac)) calc(var(--v)*1%),var(--line) 0);animation:ws-gauge 1.4s cubic-bezier(.2,.8,.2,1) both}
+  .ws-card{transition:transform .2s,border-color .2s,box-shadow .2s}
+  .ws-card:hover{transform:translateY(-3px);border-color:var(--accent-border)!important;box-shadow:0 18px 40px -28px var(--ac)}
+  .ws-item{transition:background .18s,padding-left .18s}
+  .cstack { max-height: 168px; }
+
+  /* page head used by the new pages */
+  .pagehead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
+  .pagehead h2 { margin: 0; font-size: 36px; font-weight: 500; letter-spacing: -.03em; line-height: 1.1; }
+  .pagehead .serif { font-family: var(--serif); font-style: italic; font-size: 22px; color: var(--ink-2); }
+  .view[data-v="dash"].on, .view[data-v="flows"].on { display: flex; flex-direction: column; gap: 22px; }
+
+  /* Dashboard: twelve-column bento */
+  .ws-bento{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:18px}
+  .ws-s3{grid-column:span 3}.ws-s4{grid-column:span 4}.ws-s5{grid-column:span 5}.ws-s7{grid-column:span 7}.ws-s8{grid-column:span 8}
+  @media (max-width:1100px){.ws-s3{grid-column:span 6}.ws-s4,.ws-s5,.ws-s7,.ws-s8{grid-column:1/-1}}
+  @media (max-width:560px){.ws-s3{grid-column:1/-1}}
+  .dcard { box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px;
+           color: var(--ink); text-align: left; font: inherit; -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); box-shadow: var(--shadow-1); }
+  button.dcard { cursor: pointer; gap: 6px; }
+  .dcard .lab { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .dcard .lab i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .dcard .big { font-size: 44px; font-weight: 500; letter-spacing: -.04em; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .dcard .cap { font-family: var(--serif); font-style: italic; font-size: 18px; color: var(--ink-2); }
+  .dhead2 { display: flex; align-items: center; gap: 10px; margin: -10px 0 -8px; }
+  .dhead2 h3 { margin: 0; flex: 1; font-size: 15px; font-weight: 600; }
+  .seeall { min-height: 44px; display: flex; align-items: center; gap: 4px; padding: 0 4px; border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+            transition: filter .18s, transform .18s; }
+  .seeall:hover { filter: brightness(1.15); transform: translateY(-1px); color: var(--ink); }
+  .dlist { display: flex; flex-direction: column; }
+  .ditem { min-height: 44px; padding: 11px 0; display: flex; align-items: center; gap: 12px; border: 0; border-top: 1px solid var(--line); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; width: 100%; box-sizing: border-box; border-radius: 0; }
+  .ditem:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); padding-left: 10px; }
+  .ditem .sq { flex: none; width: 9px; height: 9px; border-radius: 3px; background: var(--rc, var(--muted)); }
+  .ditem .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .ditem .tx b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ditem .tx span, .ditem .side { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ditem .side { flex: none; font-size: 12.5px; max-width: 34%; }
+  .ditem .pill, .dhead2 .pill { font-size: 12px; padding: 4px 10px; }
+  .dnote { font-size: 13px; color: var(--muted); }
+  .dgauges { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 10px; padding-top: 6px; }
+  .gz { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .gz > span { font-size: 13px; color: var(--ink-2); }
+  .gauge { border-radius: 50%; display: flex; align-items: center; justify-content: center; width: 92px; height: 92px; }
+  .gauge > div { width: 74px; height: 74px; border-radius: 50%; background: var(--ws-disc); display: flex; align-items: center; justify-content: center; }
+  .gauge b { font-family: var(--mono); font-size: 19px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .gauge b small { font-size: 11px; color: var(--muted); font-weight: 400; }
+  .gauge.lg { width: 124px; height: 124px; }
+  .gauge.lg > div { width: 100px; height: 100px; }
+  .gauge.lg b { font-size: 25px; letter-spacing: -.02em; }
+  .gauge.lg b small { font-size: 13px; }
+  .dhero { grid-column: span 8; }
+  @media (max-width:1100px){ .dhero { grid-column: 1/-1; } }
+  .dhero .relhero { height: 100%; box-sizing: border-box; margin: 0; }
+  .dhero .rh-steps button { pointer-events: none; }
+  .dhero .rh-quiet { display: flex; flex-direction: column; gap: 14px; justify-content: center; height: 100%; box-sizing: border-box; }
+  .dhero .rh-quiet h3 { margin: 0; font-size: 26px; font-weight: 500; letter-spacing: -.02em; line-height: 1.2; text-wrap: pretty; }
+
+  /* the PC with its runners around it */
+  .orbitbox { position: relative; height: 270px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .orbitbox .ws-wave { position: absolute; width: 90px; height: 90px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); }
+  .orbitbox .ws-orbit { position: absolute; width: 208px; height: 208px; border-radius: 50%; border: 1px dashed var(--line-2); }
+  .orbitbox .spoke { position: absolute; top: 50%; left: 50%; width: 104px; height: 1px; transform-origin: left center; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 55%, transparent), var(--line-2)); }
+  .orbitbox .spoke .ws-pack { top: -3px; width: 7px; height: 7px; animation-duration: 2.6s; }
+  .orbitbox .spoke .ws-tw { position: absolute; right: -7px; top: -7px; width: 14px; height: 14px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 14px var(--ok); }
+  .orbitbox .spoke .ws-tw.busy { background: var(--accent); box-shadow: 0 0 14px var(--accent); }
+  .orbitbox .spoke .ws-tw.off { background: var(--muted); box-shadow: none; animation: none; opacity: .5; }
+  .orbitbox .core { width: 64px; height: 64px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #ffc2e6, #ff4fb8 45%, #5b1a47); box-shadow: 0 0 44px rgba(255,79,184,.65); display: flex; align-items: center; justify-content: center; color: #07050d; }
+  .orbitbox .core svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Runners page: the picture and "Right now" beside it */
+  .runhero { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 20px; align-items: stretch; margin-bottom: 20px; }
+  .runhero .pic { box-sizing: border-box; padding: 10px 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); box-shadow: var(--shadow-1); }
+  .runhero .dcard { justify-content: center; }
+  .runhero .dcard .cap { font-size: 20px; }
+  .runhero h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .runbtns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+
+  /* PC health: ring gauges in two groups */
+  .view[data-v="pc"] > .panel { background: none; border: 0; box-shadow: none; padding: 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .view[data-v="pc"] > .panel > .phead { display: none; }
+  #pc.pcgrid { display: flex; flex-direction: column; gap: 22px; padding: 0; }
+  .pcgroup { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .pcgroup h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .pcrow { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 16px; }
+  .pccard { box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 12px; align-items: center; text-align: center;
+            -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); box-shadow: var(--shadow-1); }
+  .pccard h4 { margin: 0; font-size: 15px; font-weight: 600; }
+  .pccard span.s { font-size: 13px; color: var(--muted); }
+  .pcfoot { font-size: 13px; color: var(--muted); }
+
+  /* Workflows page (the design's own markup, colours follow the theme) */
+  .view[data-v="flows"] article, .view[data-v="flows"] section { -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); box-shadow: var(--shadow-1); }
+  .view[data-v="flows"] h1 { font-family: var(--font); }
+  .view[data-v="flows"] ol { list-style: none; }
 </style>
 </head>
 <body>
@@ -915,44 +1261,70 @@
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
   <symbol id="i-plan" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></symbol>
+  <symbol id="i-dash" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="10" rx="2"/><rect x="13" y="3" width="8" height="6" rx="2"/><rect x="13" y="11" width="8" height="10" rx="2"/><rect x="3" y="15" width="8" height="6" rx="2"/></symbol>
+  <symbol id="i-flows" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><path d="M9 6h6M6 9v5a4 4 0 0 0 4 4h5"/></symbol>
+  <symbol id="i-chevd" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-6 3-12 5"/></symbol>
   <symbol id="i-ram" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7v10M11 7v10M15 7v10M3 20h18"/></symbol>
 </svg>
 
 <div class="shell">
   <nav class="side" aria-label="Sections">
-    <div class="brand">
+    <button class="brand" data-go="dash" title="Dashboard">
       <div class="brand-mark"><svg class="i"><use href="#i-live"/></svg></div>
       <div><b>Workshop</b><span>Mani's GitHub runners</span></div>
+    </button>
+    <div class="navgroup">
+      <span class="navlabel">Work</span>
+      <button class="navbtn" data-view="dash" title="Dashboard"><svg class="i"><use href="#i-dash"/></svg><span class="lbl">Dashboard</span></button>
+      <button class="navbtn on" data-view="live" title="Live (1)"><svg class="i"><use href="#i-live"/></svg><span class="lbl">Live</span><span class="navlive ws-dot" id="navLive"></span></button>
+      <button class="navbtn" data-view="prs" title="Pull requests (2)"><svg class="i"><use href="#i-pr"/></svg><span class="lbl">Pull requests</span><span class="count" id="nPr"></span></button>
+      <button class="navbtn" data-view="issues" title="Issues (3)"><svg class="i"><use href="#i-issue"/></svg><span class="lbl">Issues</span><span class="count" id="nIssue"></span></button>
+      <button class="navbtn" data-view="runs" title="Runs (4)"><svg class="i"><use href="#i-runs"/></svg><span class="lbl">Runs</span><span class="count" id="nRun"></span></button>
+      <button class="navbtn" data-view="flows" title="Workflows"><svg class="i"><use href="#i-flows"/></svg><span class="lbl">Workflows</span></button>
+      <button class="navbtn" data-view="history" title="App history"><svg class="i"><use href="#i-queue"/></svg><span class="lbl">App history</span></button>
     </div>
-    <button class="navbtn on" data-view="live" title="Live (1)"><svg class="i"><use href="#i-live"/></svg><span class="lbl">Live</span></button>
-    <button class="navbtn" data-view="prs" title="Pull requests (2)"><svg class="i"><use href="#i-pr"/></svg><span class="lbl">Pull requests</span><span class="count" id="nPr"></span></button>
-    <button class="navbtn" data-view="issues" title="Issues (3)"><svg class="i"><use href="#i-issue"/></svg><span class="lbl">Issues</span><span class="count" id="nIssue"></span></button>
-    <button class="navbtn" data-view="runs" title="Runs (4)"><svg class="i"><use href="#i-runs"/></svg><span class="lbl">Runs</span><span class="count" id="nRun"></span></button>
-    <button class="navbtn" data-view="history" title="App history"><svg class="i"><use href="#i-queue"/></svg><span class="lbl">App history</span></button>
-    <div class="navsep"></div>
-    <button class="navbtn" data-view="runners" title="Runners (5)"><svg class="i"><use href="#i-runner"/></svg><span class="lbl">Runners</span><span class="count" id="nRunner"></span></button>
-    <button class="navbtn" data-view="pc" title="PC health (6)"><svg class="i"><use href="#i-pc"/></svg><span class="lbl">PC health</span></button>
+    <div class="navgroup">
+      <span class="navlabel">Machines</span>
+      <button class="navbtn" data-view="runners" title="Runners (5)"><svg class="i"><use href="#i-runner"/></svg><span class="lbl">Runners</span><span class="count plain" id="nRunner"></span></button>
+      <button class="navbtn" data-view="pc" title="PC health (6)"><svg class="i"><use href="#i-pc"/></svg><span class="lbl">PC health</span></button>
+    </div>
+    <button class="sidenow hidden" id="sideNow" data-go="live" title="Open Live"></button>
     <div class="navfoot">
-      <span>Press <kbd>Ctrl</kbd> <kbd>K</kbd> to jump anywhere</span>
-      <span><kbd>J</kbd> <kbd>K</kbd> move · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close</span>
+      <span><kbd>Ctrl K</kbd> jump</span>
+      <span><kbd>J</kbd><kbd>K</kbd> move</span>
+      <span><kbd>Enter</kbd> open</span>
     </div>
   </nav>
 
   <div style="min-width:0">
+    <div class="bokeh" aria-hidden="true">
+<span class="ws-aura" style="position: absolute; top: -60px; left: 8%; width: 560px; height: 320px; border-radius: 50%; background: #FF4FB8; opacity: .16; filter: blur(110px)"></span>
+<span class="ws-aura" style="position: absolute; top: 260px; right: -80px; width: 480px; height: 360px; border-radius: 50%; background: #7C4DFF; opacity: .18; filter: blur(120px); animation-delay: -5s"></span>
+<span class="ws-aura" style="position: absolute; top: 620px; left: 30%; width: 520px; height: 300px; border-radius: 50%; background: #2F6BFF; opacity: .1; filter: blur(120px); animation-delay: -9s"></span>
+<span style="position: absolute; top: -40px; left: 34%; width: 2px; height: 420px; background: linear-gradient(#FFFFFF, transparent); opacity: .1; transform: rotate(14deg); filter: blur(1px)"></span>
+<span style="position: absolute; top: -40px; left: 68%; width: 2px; height: 380px; background: linear-gradient(#FFFFFF, transparent); opacity: .08; transform: rotate(-12deg); filter: blur(1px)"></span>
+<span class="ws-tw" style="position: absolute; left: 3%; top: 140px; width: 10px; height: 10px; border-radius: 50%; background: #FFB45C; filter: blur(3px); animation-delay: 0s"></span>
+<span class="ws-tw" style="position: absolute; left: 6%; top: 380px; width: 7px; height: 7px; border-radius: 50%; background: #5CA8FF; filter: blur(2px); animation-delay: 0.8s"></span>
+<span class="ws-tw" style="position: absolute; left: 2%; top: 610px; width: 12px; height: 12px; border-radius: 50%; background: #FF4FB8; filter: blur(4px); animation-delay: 1.5s"></span>
+<span class="ws-tw" style="position: absolute; left: 95%; top: 120px; width: 9px; height: 9px; border-radius: 50%; background: #5CA8FF; filter: blur(3px); animation-delay: 0.4s"></span>
+<span class="ws-tw" style="position: absolute; left: 97%; top: 330px; width: 12px; height: 12px; border-radius: 50%; background: #FFB45C; filter: blur(4px); animation-delay: 1.1s"></span>
+<span class="ws-tw" style="position: absolute; left: 93%; top: 560px; width: 8px; height: 8px; border-radius: 50%; background: #FF4FB8; filter: blur(2px); animation-delay: 2s"></span>
+<span class="ws-tw" style="position: absolute; left: 96%; top: 760px; width: 10px; height: 10px; border-radius: 50%; background: #5CA8FF; filter: blur(3px); animation-delay: 1.7s"></span>
+<span class="ws-tw" style="position: absolute; left: 5%; top: 820px; width: 8px; height: 8px; border-radius: 50%; background: #FFB45C; filter: blur(2px); animation-delay: 2.4s"></span>
+</div>
     <header class="top">
       <h1 id="viewTitle">Live</h1>
-      <span id="health" class="health idle">Loading…</span>
-      <span class="spacer"></span>
-      <span id="live" class="livebox" title="How fresh the data is"><span id="dot" class="dot wait"></span><span id="ago">connecting…</span></span>
-      <button class="ctxbar" id="ctxBtn" title="Switch org, repo and branch"><svg class="i"><use href="#i-pr"/></svg><span id="ctxText">All apps</span></button>
-      <button class="search" id="openPalette" aria-label="Search and jump (Ctrl+K)"><svg class="i"><use href="#i-search"/></svg><span>Search PRs, issues, runners…</span><kbd>Ctrl K</kbd></button>
-      <button class="btn ghost sm" id="verBtn" title="Switch dashboard version" onclick="event.stopPropagation(); window.__openVersions && window.__openVersions()">Version</button>
-      <button class="btn ghost icon-btn" id="setBtn" title="Settings: default model, plan first"><svg class="i"><use href="#i-gear"/></svg></button>
-      <button class="btn ghost icon-btn" id="themeBtn" title="Switch light / dark"><svg class="i"><use href="#i-moon"/></svg></button>
-      <button class="btn ghost icon-btn hide-sm" id="btnRefresh" title="Refresh now"><svg class="i"><use href="#i-refresh"/></svg></button>
-      <button class="btn newtask sm" id="btnNew" title="New task (N)"><svg class="i"><use href="#i-plus"/></svg><span>New task</span></button>
-      <button class="btn good sm" id="btnStart"><svg class="i"><use href="#i-play"/></svg><span>Start</span></button>
-      <button class="btn danger sm" id="btnStop"><svg class="i"><use href="#i-stop"/></svg><span>Stop</span></button>
+      <button class="ctxbar" id="ctxBtn" title="Switch org, repo and branch"><svg class="i"><use href="#i-branch"/></svg><span id="ctxText">Maniatramco</span><svg class="i"><use href="#i-chevd"/></svg></button>
+      <button class="search" id="openPalette" aria-label="Search and jump (Ctrl+K)"><svg class="i"><use href="#i-search"/></svg><span>Search PRs, issues, runners</span><kbd>Ctrl K</kbd></button>
+      <div class="right">
+        <span id="live" class="livebox" title="How fresh the data is"><span id="dot" class="dot wait"></span><span id="ago">connecting…</span></span>
+        <button class="btn ghost icon-btn" id="btnRefresh" title="Refresh now" aria-label="Refresh"><svg class="i"><use href="#i-refresh"/></svg></button>
+        <button class="btn ghost icon-btn" id="themeBtn" title="Switch light / dark" aria-label="Switch theme"><svg class="i"><use href="#i-moon"/></svg></button>
+        <button class="btn ghost icon-btn" id="setBtn" title="Settings: default model, plan first" aria-label="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
+        <button class="btn ghost sm" id="verBtn" title="Switch dashboard version" onclick="event.stopPropagation(); window.__openVersions && window.__openVersions()">Version</button>
+        <button class="btn newtask sm" id="btnNew" title="New task (N)"><svg class="i"><use href="#i-plus"/></svg><span>New task</span></button>
+      </div>
     </header>
 
     <main>
@@ -961,15 +1333,23 @@
 
       <!-- LIVE -->
       <section class="view on" data-v="live">
+        <div class="livehead">
+          <h2>Live</h2>
+          <span id="health" class="health idle">Loading…</span>
+          <div class="segbtn">
+            <button class="btn good sm" id="btnStart"><svg class="i"><use href="#i-play"/></svg><span>Start</span></button>
+            <button class="btn danger sm" id="btnStop"><svg class="i"><use href="#i-stop"/></svg><span>Stop</span></button>
+          </div>
+        </div>
+        <div class="kpis" id="kpis"></div>
         <div class="panel approvals hidden" id="apPanel">
           <div class="phead"><svg class="i" style="color:var(--warn)"><use href="#i-plan"/></svg><h3>Waiting for your approval</h3><span class="lcount" id="apCount"></span>
             <span class="sub">Claude wrote a plan. Read it, then approve or ask for changes. Nothing is built until you approve.</span></div>
           <div class="list" id="apList"></div>
         </div>
         <div class="panel coord" id="coordPanel">
-          <div class="phead"><svg class="i" style="color:var(--run)"><use href="#i-runner"/></svg><h3>Coordinator</h3>
-            <span class="sub">Takes in every build request, keeps them in order, and lets one big build at a time onto your PC.</span>
-            <span class="spacer"></span><span id="cMem" class="cmem"></span></div>
+          <div class="phead"><h3>Coordinator</h3><span id="cState"></span><span class="spacer"></span><span id="cMem" class="cmem"></span></div>
+          <p class="cdesc">Takes in every build request, keeps them in order, and lets one big build at a time onto your PC.</p>
           <div class="cflow">
             <div class="ccol" data-c="req"><div class="ctitle">Requests <span class="ccount" id="cReqN"></span></div><div id="cReq" class="cstack"></div></div>
             <div class="carrow" id="ca1"><i></i></div>
@@ -979,12 +1359,13 @@
             <div class="carrow" id="ca3"><i></i></div>
             <div class="ccol" data-c="done"><div class="ctitle">Done today <span class="ccount" id="cDoneN"></span></div><div id="cDone" class="cstack"></div></div>
           </div>
-          <details class="clog" id="cLogBox" open><summary>What the coordinator did</summary><ol id="cLog"></ol></details>
+          <div class="cworkers" id="cWorkers"></div>
+          <div class="clogwrap" id="cLogBox"><span class="ctitle">What the coordinator did</span><ol id="cLog"></ol></div>
         </div>
 
         <div class="panel hero">
           <div class="phead">
-            <h3>Who is working right now</h3>
+            <h3>Working right now</h3>
             <span class="sub" id="orchNote"></span>
             <span class="spacer"></span>
             <span id="filterChip"></span>
@@ -1031,13 +1412,118 @@
           <div class="list" id="reviewList" data-list="review"><div class="skel-row"><div class="skel" style="width:50%"></div><div class="skel" style="width:30%"></div></div></div>
         </div>
 
-        <div class="kpis" id="kpis"></div>
-
         <div class="panel hidden" id="relPanel">
           <div class="phead"><h3>Play Store releases</h3><span class="sub">Publish main to Google Play from here. It builds on GitHub's machines (or on your PC, if you switch an app to it in App history) and uploads to the track you pick.</span></div>
           <div class="pbody"><div class="relgrid" id="releases"></div></div>
         </div>
       </section>
+
+      <!-- DASHBOARD -->
+      <section class="view" data-v="dash">
+        <div class="pagehead"><h2>Dashboard</h2><span class="serif">Everything in the workshop, at a glance</span></div>
+        <div class="ws-bento" id="dashGrid"></div>
+      </section>
+
+      <!-- WORKFLOWS -->
+      <section class="view" data-v="flows">
+<div class="ws-rise" style="display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0; font-size: 36px; font-weight: 500; letter-spacing: -.03em; line-height: 1.1">Workflows</h2>
+<span style="font-family: 'Instrument Serif', Georgia, serif; font-style: italic; font-size: 21px; color: var(--ink-2); text-wrap: pretty">What happens after every merge and every button press, and where it runs.</span>
+</div>
+
+</div>
+<div style="overflow-x: auto; border-radius: 20px"><section class="ws-rise" style="animation-delay: .1s; position: relative; overflow: hidden; box-sizing: border-box; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px">
+<span class="ws-sheen" aria-hidden="true"></span>
+<div role="img" aria-label="The six apps and the dashboard send work to GitHub. GitHub sends releases to Google Play, deploys to the Oracle server, runs merge checks on its own machines, and sends Claude tasks and long merge checks to this PC." style="position: relative; height: 400px; min-width: 760px">
+<span class="ws-wave" style="position: absolute; top: 50%; left: 50%; margin: -50px 0 0 -50px; width: 100px; height: 100px; border-radius: 50%; border: 1px solid rgba(255,79,184,.6)"></span>
+<span class="ws-wave" style="position: absolute; top: 50%; left: 50%; margin: -50px 0 0 -50px; width: 100px; height: 100px; border-radius: 50%; border: 1px solid rgba(255,79,184,.6); animation-delay: 1.8s"></span>
+<span class="ws-orbit" style="position: absolute; top: 50%; left: 50%; margin: -120px 0 0 -120px; width: 240px; height: 240px; border-radius: 50%; border: 1px dashed var(--line-2)"><span style="position: absolute; top: -5px; left: 50%; width: 9px; height: 9px; border-radius: 50%; background: #FF4FB8; box-shadow: 0 0 12px #FF4FB8"></span><span style="position: absolute; bottom: -5px; left: 50%; width: 9px; height: 9px; border-radius: 50%; background: #B49CFF; box-shadow: 0 0 12px #B49CFF"></span></span>
+<span style="position: absolute; top: 50%; left: 50%; width: 290px; height: 1px; transform-origin: left center; transform: rotate(200deg); background: linear-gradient(90deg, rgba(255,79,184,.6), var(--line-2))"><span class="ws-pack" style="top: -3px; width: 7px; height: 7px; animation-duration: 2.4s; animation-delay: 0.0s; animation-direction: reverse"></span><span class="ws-pack" style="top: -3px; width: 7px; height: 7px; animation-duration: 2.4s; animation-delay: 0.8s; animation-direction: reverse"></span><span class="ws-pack" style="top: -3px; width: 7px; height: 7px; animation-duration: 2.4s; animation-delay: 1.6s; animation-direction: reverse"></span></span><span style="position: absolute; top: 50%; left: 50%; width: 290px; height: 1px; transform-origin: left center; transform: rotate(160deg); background: linear-gradient(90deg, rgba(255,79,184,.6), var(--line-2))"><span class="ws-pack" style="top: -3px; width: 7px; height: 7px; animation-duration: 2.4s; animation-delay: 0.5s; animation-direction: reverse"></span></span><span style="position: absolute; top: 50%; left: 50%; width: 290px; height: 1px; transform-origin: left center; transform: rotate(-25deg); background: linear-gradient(90deg, rgba(255,79,184,.6), var(--line-2))"><span class="ws-pack" style="top: -3px; width: 7px; height: 7px; animation-duration: 2.4s; animation-delay: 0.3s"></span><span class="ws-pack" style="top: -3px; width: 7px; height: 7px; animation-duration: 2.4s; animation-delay: 1.1s"></span><span class="ws-pack" style="top: -3px; width: 7px; height: 7px; animation-duration: 2.4s; animation-delay: 1.9s"></span></span><span style="position: absolute; top: 50%; left: 50%; width: 290px; height: 1px; transform-origin: left center; transform: rotate(0deg); background: linear-gradient(90deg, rgba(255,79,184,.6), var(--line-2))"><span class="ws-pack" style="top: -3px; width: 7px; height: 7px; animation-duration: 2.4s; animation-delay: 0.9s"></span></span><span style="position: absolute; top: 50%; left: 50%; width: 290px; height: 1px; transform-origin: left center; transform: rotate(25deg); background: linear-gradient(90deg, rgba(255,79,184,.6), var(--line-2))"><span class="ws-pack" style="top: -3px; width: 7px; height: 7px; animation-duration: 2.4s; animation-delay: 0.6s"></span></span>
+<span class="ws-node" style="animation-delay: .3s; position: absolute; top: 50%; left: 50%; margin: -38px 0 0 -38px; width: 76px; height: 76px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #FFC2E6, #FF4FB8 45%, #5B1A47); box-shadow: 0 0 54px rgba(255,79,184,.7); display: flex; align-items: center; justify-content: center"><svg role="img" aria-label="GitHub" width="36" height="36" viewBox="0 0 16 16" fill="#07050D"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></span>
+<div class="ws-node" style="animation-delay: 0.5s; position: absolute; left: calc(50% + -273px); top: calc(50% + -99px); margin: -27px 0 0 -27px; width: 54px; height: 54px; border-radius: 50%; background: var(--raised); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center"><span style="display: grid; grid-template-columns: repeat(3, 9px); gap: 4px"><span style="width: 9px; height: 9px; border-radius: 3px; background: #FB923C"></span><span style="width: 9px; height: 9px; border-radius: 3px; background: #2DD4BF"></span><span style="width: 9px; height: 9px; border-radius: 3px; background: #A5B4FC"></span><span style="width: 9px; height: 9px; border-radius: 3px; background: #E879F9"></span><span style="width: 9px; height: 9px; border-radius: 3px; background: #7DD3FC"></span><span style="width: 9px; height: 9px; border-radius: 3px; background: #FDE68A"></span></span><span style="position: absolute; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; white-space: nowrap"><span style="font-weight: 600; font-size: 13.5px">Your six apps</span><span style="font-size: 12px; color: var(--muted)">Merges and Publish clicks</span></span></div>
+<div class="ws-node" style="animation-delay: 0.6s; position: absolute; left: calc(50% + -273px); top: calc(50% + 99px); margin: -27px 0 0 -27px; width: 54px; height: 54px; border-radius: 50%; background: var(--raised); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span style="position: absolute; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; white-space: nowrap"><span style="font-weight: 600; font-size: 13.5px">Workshop dashboard</span><span style="font-size: 12px; color: var(--muted)">Publish, Promote, Deploy</span></span></div>
+<div class="ws-node" style="animation-delay: 0.7s; position: absolute; left: calc(50% + 263px); top: calc(50% + -123px); margin: -27px 0 0 -27px; width: 54px; height: 54px; border-radius: 50%; background: var(--raised); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center"><svg role="img" aria-label="Google Play" width="26" height="26" viewBox="0 0 24 24"><path fill="#4FC3F7" d="M3.6 2.3 13.2 12l-9.6 9.7c-.4-.3-.6-.7-.6-1.3V3.6c0-.6.2-1 .6-1.3z"/><path fill="#3DDC84" d="M16.3 8.9 13.2 12 3.6 2.3c.5-.4 1.2-.4 1.9 0z"/><path fill="#FF5A4F" d="m13.2 12 3.1 3.1-10.8 6.6c-.7.4-1.4.4-1.9 0z"/><path fill="#FFD54F" d="m16.3 8.9 4 2.3c.9.5.9 1.2 0 1.7l-4 2.2L13.2 12z"/></svg><span style="position: absolute; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; white-space: nowrap"><span style="font-weight: 600; font-size: 13.5px">Google Play</span><span style="font-size: 12px; color: var(--muted)">Play Store release</span></span></div>
+<div class="ws-node" style="animation-delay: 0.8s; position: absolute; left: calc(50% + 290px); top: calc(50% + 0px); margin: -27px 0 0 -27px; width: 54px; height: 54px; border-radius: 50%; background: var(--raised); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 10.5a3.75 3.75 0 0 1-.5 7.5z"/></svg><span style="position: absolute; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; white-space: nowrap"><span style="font-weight: 600; font-size: 13.5px">Oracle server</span><span style="font-size: 12px; color: var(--muted)">Live deploy</span></span></div>
+<div class="ws-node" style="animation-delay: 0.9s; position: absolute; left: calc(50% + 263px); top: calc(50% + 123px); margin: -27px 0 0 -27px; width: 54px; height: 54px; border-radius: 50%; background: var(--raised); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span style="position: absolute; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; white-space: nowrap"><span style="font-weight: 600; font-size: 13.5px">This PC</span><span style="font-size: 12px; color: var(--muted)">Claude tasks, long merge checks</span></span></div>
+</div>
+</section></div>
+<div class="ws-rise" style="animation-delay: 0.2s; margin-top: 6px"><h2 style="margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted)">On GitHub · started from the dashboard</h2></div>
+<article class="ws-card ws-rise" style="animation-delay: 0.25s; box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 600">Play Store release</h2><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--muted)">play-release.yml</span>
+<span style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px"><span style="display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--line); color: var(--ink-2); font-size: 12.5px; font-weight: 600; white-space: nowrap"><span>GitHub's machines, PC as backup</span></span></span>
+</div>
+<span style="font-size: 13.5px; color: var(--ink-2); text-wrap: pretty"><strong style="color: var(--ink)">Starts when you press Publish app.</strong> Builds the signed app and uploads it to the track you picked.</span>
+<ol aria-label="Steps" style="list-style: none; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-start; overflow-x: auto"><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.40s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">1</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Setup</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.48s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">2</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Web build</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.56s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">3</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Signed AAB</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.64s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">4</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Bundle check</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.72s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">5</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Upload to Play</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.80s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">6</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Tester link</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.88s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">7</span><span aria-hidden="true" style="flex: 1"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Done</span></li></ol>
+</article>
+<article class="ws-card ws-rise" style="animation-delay: 0.3s; box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 600">Play promote</h2><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--muted)">play-promote.yml</span>
+<span style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px"><span style="display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--line); color: var(--ink-2); font-size: 12.5px; font-weight: 600; white-space: nowrap"><span>GitHub's machines, PC as backup</span></span></span>
+</div>
+<span style="font-size: 13.5px; color: var(--ink-2); text-wrap: pretty"><strong style="color: var(--ink)">Starts when you press Promote….</strong> Moves a tested release from Internal testing on to the next track.</span>
+<ol aria-label="Steps" style="list-style: none; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-start; overflow-x: auto"><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.45s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">1</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Pick release</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.53s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">2</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Promote</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.61s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">3</span><span aria-hidden="true" style="flex: 1"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Done</span></li></ol>
+</article>
+<article class="ws-card ws-rise" style="animation-delay: 0.35s; box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 600">Live deploy</h2><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--muted)">live-deploy.yml</span>
+<span style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px"><span style="display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--line); color: var(--ink-2); font-size: 12.5px; font-weight: 600; white-space: nowrap"><span>GitHub's machine</span></span></span>
+</div>
+<span style="font-size: 13.5px; color: var(--ink-2); text-wrap: pretty"><strong style="color: var(--ink)">Starts when you press Deploy.</strong> Sends new screens to phones without a Play release. For Lapi it switches the Oracle server to the new version.</span>
+<ol aria-label="Steps" style="list-style: none; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-start; overflow-x: auto"><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.50s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">1</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Find the built version</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.58s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">2</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Switch to it</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.66s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">3</span><span aria-hidden="true" style="flex: 1"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Check it answers</span></li></ol>
+</article>
+<div class="ws-rise" style="animation-delay: 0.4s; margin-top: 6px"><h2 style="margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted)">On GitHub · automatic</h2></div>
+<article class="ws-card ws-rise" style="animation-delay: 0.42s; box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 600">Lapi images</h2><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--muted)">lapi-images.yml</span>
+<span style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px"><span style="display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--line); color: var(--ink-2); font-size: 12.5px; font-weight: 600; white-space: nowrap"><span>GitHub's machine</span></span></span>
+</div>
+<span style="font-size: 13.5px; color: var(--ink-2); text-wrap: pretty"><strong style="color: var(--ink)">Starts on every push to main.</strong> Builds the api, web and keycloak images and keeps the last 15.</span>
+<ol aria-label="Steps" style="list-style: none; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-start; overflow-x: auto"><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.57s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">1</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Build api</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.65s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">2</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Build web</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.73s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">3</span><span aria-hidden="true" style="flex: 1"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Build keycloak</span></li></ol>
+</article>
+<article class="ws-card ws-rise" style="animation-delay: 0.46s; box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 600">PR screenshots</h2><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--muted)">pr-screenshots.yml</span>
+<span style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px"><span style="display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--line); color: var(--ink-2); font-size: 12.5px; font-weight: 600; white-space: nowrap"><span>Your PC</span></span></span>
+</div>
+<span style="font-size: 13.5px; color: var(--ink-2); text-wrap: pretty"><strong style="color: var(--ink)">Starts on a pull request that changes a screen.</strong> Takes Before and After screenshots and adds them to the pull request.</span>
+<ol aria-label="Steps" style="list-style: none; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-start; overflow-x: auto"><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.61s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">1</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Does it change a screen?</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.69s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">2</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Take screenshots</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.77s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">3</span><span aria-hidden="true" style="flex: 1"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Add to the PR</span></li></ol>
+</article>
+<article class="ws-card ws-rise" style="animation-delay: 0.5s; box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 600">Deploy to Oracle Cloud</h2><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--muted)">deploy.yml</span>
+<span style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px"><span style="display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--line); color: var(--ink-2); font-size: 12.5px; font-weight: 600; white-space: nowrap"><span>GitHub's machine</span></span></span>
+</div>
+<span style="font-size: 13.5px; color: var(--ink-2); text-wrap: pretty"><strong style="color: var(--ink)">Starts when the dashboard repo merges to main.</strong> Puts the new dashboard on the cloud site. About 30 seconds.</span>
+<ol aria-label="Steps" style="list-style: none; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-start; overflow-x: auto"><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.65s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">1</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Check the Python compiles</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.73s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">2</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Upload to the VM</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.81s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">3</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Restart the site</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.89s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">4</span><span aria-hidden="true" style="flex: 1"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Check it answers</span></li></ol>
+</article>
+<article class="ws-card ws-rise" style="animation-delay: 0.52s; box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 600">Native layer check</h2><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--muted)">pull request</span>
+<span style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px"><span style="display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--line); color: var(--ink-2); font-size: 12.5px; font-weight: 600; white-space: nowrap"><span>GitHub's machine</span></span></span>
+</div>
+<span style="font-size: 13.5px; color: var(--ink-2); text-wrap: pretty"><strong style="color: var(--ink)">Starts on every pull request to a game.</strong> Checks the Android layer of little-kitchen and muddy-paws-spa. Takes about 10 seconds.</span>
+<ol aria-label="Steps" style="list-style: none; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-start; overflow-x: auto"><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.67s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">1</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Check the native layer</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.75s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">2</span><span aria-hidden="true" style="flex: 1"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Result on the PR</span></li></ol>
+</article>
+<div class="ws-rise" style="animation-delay: 0.55s; margin-top: 6px"><h2 style="margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted)">Merge gate and Claude</h2></div>
+<article class="ws-card ws-rise" style="animation-delay: 0.58s; box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 600">Merge gate</h2><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--muted)">merge-gate.yml</span>
+<span style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px"><span style="display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--line); color: var(--ink-2); font-size: 12.5px; font-weight: 600; white-space: nowrap"><span>GitHub's machines, your PC for long checks</span></span></span>
+</div>
+<span style="font-size: 13.5px; color: var(--ink-2); text-wrap: pretty"><strong style="color: var(--ink)">Checks every open pull request.</strong> A pull request only merges when all three checks are green on the latest commit.</span>
+<ol aria-label="Steps" style="list-style: none; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-start; overflow-x: auto"><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.73s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">1</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">ci-ok</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.81s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">2</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">ai-review</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.89s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">3</span><span aria-hidden="true" style="flex: 1"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">screenshots</span></li></ol>
+</article>
+<article class="ws-card ws-rise" style="animation-delay: 0.62s; box-sizing: border-box; min-width: 0; padding: 22px; background: var(--ws-card); border: 1px solid var(--line); border-radius: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 600">Claude tasks</h2><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--muted)">agent.py</span>
+<span style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px"><span style="display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--line); color: var(--ink-2); font-size: 12.5px; font-weight: 600; white-space: nowrap"><span>Your PC (WSL)</span></span></span>
+</div>
+<span style="font-size: 13.5px; color: var(--ink-2); text-wrap: pretty"><strong style="color: var(--ink)">Starts on the claude label, or an @claude comment.</strong> Claude writes a plan first. Nothing is built until you approve.</span>
+<ol aria-label="Steps" style="list-style: none; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-start; overflow-x: auto"><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.77s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">1</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Received</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.85s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">2</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Queued</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 0.93s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">3</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">On runner</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 1.01s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">4</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Working</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 1.09s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">5</span><span aria-hidden="true" style="flex: 1; height: 2px; background: var(--line-2)"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Publishing</span></li><li style="flex: 1 1 0; min-width: 104px; display: flex; flex-direction: column; gap: 9px"><span style="display: flex; align-items: center"><span class="ws-node" style="animation-delay: 1.17s; width: 30px; height: 30px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line-2); box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--ink-2)">6</span><span aria-hidden="true" style="flex: 1"></span></span><span style="font-size: 12.5px; color: var(--ink-2); font-weight: 400; padding-right: 8px">Done</span></li></ol>
+</article>
+</section>
 
       <!-- PULL REQUESTS -->
       <section class="view" data-v="prs">
@@ -2305,8 +2791,12 @@ document.addEventListener('click', async e => {
     const repoName = pb.dataset.publish, r = (last?.snapshot?.releases || []).find(x => x.repo === repoName);
     if (!r || r.block) { if (r?.block) toast(r.block, true); return; }
     const track = (pb.closest('.acts')?.querySelector('[data-track]') || document.querySelector(`[data-track="${CSS.escape(repoName)}"]`)).value;
-    const ha = (appHist?.apps || []).find(x => x.repo === repoName)
-      || ((await fetch('/api/history', {headers: {'X-Dashboard': '1'}}).then(x => x.json()).catch(() => ({}))).apps || []).find(x => x.repo === repoName);
+    let ha = (appHist?.apps || []).find(x => x.repo === repoName);
+    if (!ha) {   // reading the app history can take about 10 seconds the first time: say so instead of looking dead
+      toast('Checking where ' + repoName + ' will build. This can take about 10 seconds.'); pb.disabled = true;
+      ha = ((await fetch('/api/history', {headers: {'X-Dashboard': '1'}}).then(x => x.json()).catch(() => ({}))).apps || []).find(x => x.repo === repoName);
+      pb.disabled = false;
+    }
     const pl = ha?.place;
     const ok = await ask(`Publish ${repoName} to ${track === 'alpha' ? 'Internal + Alpha' : 'Internal testing'}?`,
       `${repo(repoName)} builds <b>main</b> on ${pl ? (pl.where === 'pc' ? '<b>your PC</b>' : "<b>GitHub's machines</b>") : 'the machine the coordinator picks'}, signs it and uploads it to Google Play.${pl?.reason ? '<br><span class="sub">' + esc(pl.reason) + '</span>' : ''}
@@ -2848,6 +3338,341 @@ window.addEventListener('hashchange', () => {
 })();
 load(); loadFlows();
 setInterval(load, 3000); setInterval(loadFlows, 2000); setInterval(tickAgo, 1000);
+</script>
+<script>
+/* ===== Workshop redesign: the layouts from the design, filled with the same live data ===== */
+const WX = { GH: `<svg role="img" aria-label="GitHub" width="28" height="28" viewBox="0 0 16 16" fill="#FFFFFF"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>`, GP: `<svg role="img" aria-label="Google Play" width="28" height="28" viewBox="0 0 24 24"><path fill="#4FC3F7" d="M3.6 2.3 13.2 12l-9.6 9.7c-.4-.3-.6-.7-.6-1.3V3.6c0-.6.2-1 .6-1.3z"/><path fill="#3DDC84" d="M16.3 8.9 13.2 12 3.6 2.3c.5-.4 1.2-.4 1.9 0z"/><path fill="#FF5A4F" d="m13.2 12 3.1 3.1-10.8 6.6c-.7.4-1.4.4-1.9 0z"/><path fill="#FFD54F" d="m16.3 8.9 4 2.3c.9.5.9 1.2 0 1.7l-4 2.2L13.2 12z"/></svg>`, relSel: null, relLog: {} };
+const wxChev = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><path d="M9 6l6 6-6 6"/></svg>';
+const wxCheck = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>';
+const wxSq = (r) => `<i class="sq" data-r="${esc(r)}" style="background:var(--rc)"></i>`;
+const wxPill = (cls, text, live) => `<span class="pill ${cls} plain">${live ? '<i class="ws-dot" style="width:6px;height:6px;border-radius:50%;background:currentColor"></i>' : ''}${esc(text)}</span>`;
+
+TITLES.dash = 'Dashboard'; TITLES.flows = 'Workflows';
+
+/* navigation: remember the view on <body> so the page width and entry motion follow it */
+const wxGo0 = go;
+go = function (v) {
+  wxGo0(v);
+  document.body.dataset.view = v;
+  if (v === 'dash' && typeof renderDash === 'function') renderDash();
+  document.querySelector('main').scrollIntoView({block: 'start'}); window.scrollTo(0, 0);
+};
+document.body.dataset.view = view;
+ctxLabel = function () {
+  if (!CTX.repo) return esc(SET.owner || 'Maniatramco');
+  return `${esc(CTX.owner)} / <b>${esc(CTX.repo)}</b>${CTX.branch ? ' @ ' + esc(CTX.branch) : ''}`;
+};
+
+/* KPI tiles: the six from the design */
+renderKpis = function () {
+  const s = last?.snapshot; if (!s) return;
+  const f = lastFlows || {tasks: [], runners: []};
+  const busy = (f.runners || []).filter(r => r.busy);
+  const workingN = busy.length;
+  const firstTask = (f.tasks || []).find(t => t.status !== 'completed' && t.runner);
+  const queuedN = (f.tasks || []).filter(t => !t.runner && t.status !== 'in_progress' && t.status !== 'completed').length;
+  const prs = (s.items || []).filter(i => i.kind === 'pr' && !i.draft);
+  const today = new Date().toDateString();
+  const failed = s.runs.filter(r => r.conclusion === 'failure' && new Date(r.created_at).toDateString() === today).length;
+  const pc = s.pc || {};
+  const ramPct = pc.win_ram_total ? Math.round(100 * pc.win_ram_used / pc.win_ram_total) : 0;
+  const tile = (go_, label, value, sub, dot) =>
+    `<button class="kpi" data-go="${go_}"><span class="k-label">${dot ? '<i class="ws-dot"></i>' : ''}<span>${label}</span></span><span class="k-value">${value}</span><span class="k-sub">${esc(sub)}</span></button>`;
+  const html =
+    tile('runners', 'Working now', workingN, workingN ? (firstTask ? (firstTask.workflow || firstTask.label || 'jobs running') : 'jobs running') : 'nobody is working', workingN > 0) +
+    tile('runs', 'Waiting', queuedN, 'in the queue') +
+    tile('prs', 'To review', prs.length, 'pull requests') +
+    tile('runs', 'Failed today', failed, 'in recent runs') +
+    tile('runners', 'Workers in use', `${workingN} / ${s.runners.length}`, 'runners') +
+    tile('pc', 'Windows memory', ramPct + '%', pc.win_ram_total ? `${gb(pc.win_ram_used)} of ${gb(pc.win_ram_total)} GB` : '');
+  if (html !== WX.kpiHtml) { WX.kpiHtml = html; $('kpis').innerHTML = html; }
+  wxSide();
+};
+
+/* side menu: the live dot and the "Running now" card */
+function wxSide() {
+  const s = last?.snapshot, f = lastFlows || {};
+  const dot = $('navLive');
+  if (dot && s) dot.classList.toggle('off', !s.wsl_up);
+  const t = (f.tasks || []).find(x => x.status !== 'completed' && (x.runner || x.where === 'github'));
+  const box = $('sideNow'); if (!box) return;
+  box.classList.toggle('hidden', !t);
+  if (t) {
+    const where = t.where === 'github' ? "on GitHub's machine" : 'on your PC';
+    const html = `<span class="lab"><i class="ws-dot"></i><span>Running now</span></span><b>${esc(t.repo)}</b><span class="d">${esc(t.workflow || t.label || 'Job')}${t.commit ? ' ' + esc(t.commit) : ''} · ${where}</span><span class="bar"><i class="ws-mini"></i></span>`;
+    if (html !== WX.sideHtml) { WX.sideHtml = html; box.innerHTML = html; }
+  }
+}
+
+/* Coordinator: same data, laid out as the design's card */
+const wxCoord0 = renderCoordinator;
+renderCoordinator = function (f) {
+  wxCoord0(f);
+  // the workers row sits under the four boxes, not inside "Building now"
+  $('cNow').querySelectorAll('.cslots').forEach(el => { const a = el.previousElementSibling, b = el.nextElementSibling; if (a && a.classList.contains('cm')) a.remove(); if (b && b.classList.contains('cm')) b.remove(); el.remove(); });
+  const runners = (f.runners || []).filter(r => r.status === 'online');
+  const busy = runners.filter(r => r.busy).length;
+  $('cWorkers').innerHTML = `<span class="ctitle">Workers on your PC</span><span class="dots" role="img" aria-label="${runners.length} workers, ${busy} busy">${runners.map(r => `<i class="${r.busy ? 'busy' : ''}" title="${esc(r.name)}${r.busy ? ': busy' : ': idle'}"></i>`).join('')}</span><span class="n">${runners.length ? `${busy} busy, ${runners.length - busy} idle. Only one big build at a time.` : 'The runners are stopped. Press Start to turn them on.'}</span>`;
+  const q = (f.build_queue || []).filter(t => inRepo(t.repo));
+  const building = q.filter(t => t.state === 'building').length + (f.tasks || []).filter(t => t.where === 'github' && t.status !== 'completed' && inRepo(t.repo)).length;
+  const waiting = q.filter(t => t.state !== 'building').length;
+  $('cState').innerHTML = building ? wxPill('run', building + ' building', true) : waiting ? wxPill('warn', waiting + ' waiting') : '';
+};
+
+/* Play releases: the running release as the big card (where it is, the steps, what the step says), finished ones as rows */
+renderReleaseLane = function (rel, f) {
+  rel = [...rel].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  $('relLane').classList.toggle('hidden', !rel.length);
+  if (!rel.length) { $('relTasks').innerHTML = ''; return; }
+  const st = f.rel_stages || ['Setup', 'Web build', 'Signed AAB', 'Bundle check', 'Upload to Play', 'Tester link', 'Done'];
+  const live = rel.filter(t => t.status !== 'completed');
+  const failedNow = !live.length && rel[0].failed ? [rel[0]] : [];
+  const heroes = live.length ? live : failedNow;
+  const rest = rel.filter(t => !heroes.includes(t));
+  const idLine = (t) => `<div class="rh-meta">${wxSq(t.repo)}<b>${esc(t.repo)}</b><span class="monot">main · ${esc(t.commit || '')}</span><span>${esc(t.workflow || 'Play Store release')}</span></div>`;
+  const hero = (t) => {
+    const done = t.status === 'completed', cur = Math.min(st.length - 1, Math.max(0, t.rel_stage || 0));
+    const sel = WX.relSel && WX.relSel.id === t.id ? WX.relSel.step : cur;
+    const where = t.where === 'github' ? "GitHub's machine" : t.runner ? 'your PC' : 'a worker';
+    const cls = (i) => t.failed && i === cur ? 'fail' : (i < cur || (done && !t.failed)) ? 'done' : (i === cur && !done) ? 'now' : '';
+    const steps = st.map((s, i) => `<li><button class="ws-step ${cls(i)}" aria-pressed="${i === sel}" data-rel-step="${esc(String(t.id))}:${i}"><span class="bar ${cls(i) === 'now' ? 'ws-now' : 'ws-bar'}" style="animation-delay:${(0.25 + i * 0.09).toFixed(2)}s"></span><span class="lab">${cls(i) === 'done' ? wxCheck : ''}<span>${esc(s)}</span></span></button></li>`).join('');
+    const sc = cls(sel);
+    const lines = sc === 'done' ? [['Finished.', '']]
+      : sc === 'now' ? [[t.step || st[sel], ''], ...(WX.relLog[t.id] || []).map(l => [l, 'dim'])]
+      : sc === 'fail' ? [[t.error || ('Stopped at: ' + (t.step || st[sel])), 'err']]
+      : [['Waiting for ' + st[Math.max(0, sel - 1)] + ' to finish', 'dim']];
+    const upl = cur >= 4;
+    const mid = t.where === 'github' ? WX.GH : '<svg class="i" style="width:24px;height:24px"><use href="#i-pc"/></svg>';
+    return `<article class="relhero ${t.failed ? 'failed' : 'ws-live'}" data-r="${esc(t.repo)}">
+      ${t.failed ? '' : '<span class="ws-sheen" aria-hidden="true"></span>'}
+      <div class="rh-top"><div class="rh-id">${idLine(t)}<h3>${esc(t.title || t.label || 'Release')}</h3></div>
+        <div class="rh-time"><span class="big" ${done ? '' : `data-since="${new Date(Date.now() - (t.running_s || 0) * 1000).toISOString()}"`}>${dur(t.running_s)}</span><span>${t.runner || t.where === 'github' ? 'on ' + esc(where) : 'waiting for a worker'}</span></div></div>
+      <div class="rh-flow" role="group" aria-label="Where this run is">
+        <div class="rh-node"><div class="disc ws-node done" style="animation-delay:.15s">${wxSq(t.repo)}</div><b>${esc(t.repo)}</b><span>Code pushed</span></div>
+        <div class="rh-line" aria-hidden="true">${upl || done ? '<span class="ws-bar fill"></span>' : '<span class="ws-pack"></span><span class="ws-pack" style="animation-delay:.6s"></span><span class="ws-pack" style="animation-delay:1.2s"></span>'}</div>
+        <div class="rh-node"><div class="disc ws-node ${done ? (t.failed ? 'bad' : 'done') : 'ws-ring'}" style="animation-delay:.5s">${mid}</div><b>${esc(where.charAt(0).toUpperCase() + where.slice(1))}</b><span>${esc(done ? (t.failed ? 'Stopped' : 'Finished') : (t.step || 'Working'))}</span></div>
+        <div class="rh-line" aria-hidden="true">${!done && upl ? '<span class="ws-pack"></span><span class="ws-pack" style="animation-delay:.6s"></span><span class="ws-pack" style="animation-delay:1.2s"></span>' : ''}</div>
+        <div class="rh-node"><div class="disc ws-node ${!done && upl ? 'ws-float' : ''}" style="animation-delay:.85s">${WX.GP}</div><b>Google Play</b><span>${done ? (t.failed ? 'Not uploaded' : 'Released') : upl ? 'Receiving upload' : 'Waiting for the signed bundle'}</span></div>
+      </div>
+      <ol class="rh-steps" aria-label="Steps">${steps}</ol>
+      <div class="rh-log"><div class="rh-loghead"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l4 4-4 4M12 16h7"/></svg><b>Step ${sel + 1} · ${esc(st[sel])}</b><span class="st ${sc === 'done' ? 'done' : sc === 'fail' ? 'fail' : sc === 'now' ? '' : 'wait'}">${sc === 'done' ? 'Finished' : sc === 'now' ? 'Running' : sc === 'fail' ? 'Failed' : 'Not started'}</span><span class="hint">Pick a step to read its log</span></div>
+        <div class="rh-lines" aria-live="polite">${lines.map((l, i) => `<div class="ws-line"><span class="n">${i + 1}</span><span class="x ${l[1]}">${esc(l[0])}</span></div>`).join('')}${sc === 'now' ? '<span class="ws-caret" aria-hidden="true"></span>' : ''}</div></div>
+      <div class="rh-foot"><span class="nowl">${done ? '' : '<i class="ws-dot"></i>'}<span>${esc(done ? (t.failed ? 'The release stopped' : 'Released') : (t.step || st[cur]))}</span></span>
+        <span class="next">Step ${cur + 1} of ${st.length}${!done && cur + 1 < st.length ? ' · ' + esc(st[cur + 1]) + ' is next' : ''}</span>
+        <button class="btn" data-kind="run" data-repo="${esc(t.repo)}" data-id="${t.id}"><span>Open run</span>${wxChev}</button></div>
+    </article>`;
+  };
+  const row = (x, i) => {
+    const ok = !x.failed, n = ok ? st.length : Math.max(0, x.rel_stage || 0);
+    return `<div class="donerow ws-row" data-r="${esc(x.repo)}" data-kind="run" data-repo="${esc(x.repo)}" data-id="${x.id}" tabindex="0" title="Open the run">
+      <div class="rh-id">${idLine(x)}<span class="t">${esc(x.title || '')}</span></div>
+      <div class="ticks"><span aria-hidden="true">${st.map((_, k) => `<i class="${k < n ? '' : x.failed && k === n ? 'bad' : 'off'}" style="animation-delay:${(0.4 + k * 0.05).toFixed(2)}s"></i>`).join('')}</span><span>${n} of ${st.length} steps</span></div>
+      ${ok ? `<span class="pill ok plain">${wxCheck.replace('<svg', '<svg style="width:12px;height:12px"')}Released</span>` : pill('bad', 'Failed')}
+      ${wxChev.replace('14px;height:14px', '16px;height:16px')}</div>`;
+  };
+  const sig = JSON.stringify([heroes.map(t => [t.id, t.rel_stage, t.step, t.status, t.failed, t.where, t.runner]), rest.map(t => [t.id, t.failed]), WX.relSel, WX.relLog, repoFilter]);
+  if (sig === WX.relSig) return;
+  WX.relSig = sig;
+  $('relTasks').innerHTML = heroes.map(hero).join('') + (rest.length ? `<h3 class="secttl" style="margin-top:${heroes.length ? 16 : 0}px">${heroes.length ? 'Finished' : 'Recent releases'}</h3>` + rest.map(row).join('') : '');
+  // a release building on this PC: show the last lines of its worker's log under the running step
+  const pcRun = heroes.find(t => t.status !== 'completed' && t.runner && t.where !== 'github');
+  if (pcRun && Date.now() - (WX.relLogAt || 0) > 4000) {
+    WX.relLogAt = Date.now();
+    fetch('/api/log?runner=' + encodeURIComponent(pcRun.runner), {cache: 'no-store'}).then(r => r.json()).then(d => {
+      const tail = (d.lines || []).slice(-5).map(l => l.replace(/^\S+Z?\s/, '').slice(0, 200));
+      if (d.source === 'live' && JSON.stringify(tail) !== JSON.stringify(WX.relLog[pcRun.id])) { WX.relLog = {[pcRun.id]: tail}; if (lastFlows) renderFlows(lastFlows); }
+    }).catch(() => {});
+  }
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-rel-step]'); if (!b) return;
+  e.stopPropagation(); e.preventDefault();
+  const [id, i] = b.dataset.relStep.split(':');
+  const t = (lastFlows?.tasks || []).find(x => String(x.id) === id);
+  WX.relSel = {id: t ? t.id : id, step: +i};
+  if (lastFlows) renderFlows(lastFlows);
+}, true);
+
+
+/* ===== Dashboard, Runners picture, PC health gauges ===== */
+const wxCpu = '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>';
+function wxOrbit(runners, delay) {
+  const n = runners.length || 1, on = runners.filter(r => r.status === 'online').length, busy = runners.filter(r => r.busy).length;
+  const spokes = runners.map((r, i) => {
+    const cls = r.status !== 'online' ? 'off' : r.busy ? 'busy' : '';
+    return `<span class="spoke" style="transform:rotate(${Math.round(i * 360 / n)}deg)" title="${esc(r.name)}">${r.busy ? `<span class="ws-pack" style="animation-delay:${(i * 0.35).toFixed(2)}s"></span>` : ''}<span class="ws-tw ${cls}" style="animation-delay:${(i * 0.4).toFixed(1)}s"></span></span>`;
+  }).join('');
+  return `<div class="orbitbox" role="img" aria-label="This PC in the middle with its ${runners.length} runners around it, ${on} online, ${busy} busy">
+    ${on ? '<span class="ws-wave"></span><span class="ws-wave" style="animation-delay:1.8s"></span>' : ''}
+    <div class="ws-orbit">${spokes}</div><span class="core ws-node" style="animation-delay:${delay || '.3s'}">${wxCpu}</span></div>`;
+}
+function wxGauge(label, pct, text, unit, lg, delay) {
+  const v = Math.max(0, Math.min(100, Math.round(pct)));
+  return `<div class="gauge ws-gauge ${lg ? 'lg' : ''}" role="img" aria-label="${esc(label)} ${esc(String(text))}${unit}" style="--v:${v};${v >= 85 ? '--gc:var(--ws-hot);' : ''}animation-delay:${delay}s"><div><b>${esc(String(text))}<small>${unit}</small></b></div></div>`;
+}
+function wxPcVals() {
+  const pc = last?.snapshot?.pc; if (!pc) return null;
+  const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
+  const out = {
+    win: [
+      {label: 'Windows CPU', pct: pc.cpu_percent ?? 0, text: pc.cpu_percent ?? '–', unit: '%', sub: `${pc.cpu_count} threads`},
+      {label: 'Windows memory', pct: pct(pc.win_ram_used, pc.win_ram_total), text: pct(pc.win_ram_used, pc.win_ram_total), unit: '%', sub: `${gb(pc.win_ram_used)} of ${gb(pc.win_ram_total)} GB`},
+      {label: 'Disk C:', pct: pct(pc.disk_used, pc.disk_total), text: pct(pc.disk_used, pc.disk_total), unit: '%', sub: `${Math.round(pc.disk_used / 1073741824)} of ${Math.round(pc.disk_total / 1073741824)} GB`},
+    ], wsl: null };
+  if (pc.wsl) out.wsl = [
+    {label: 'Ubuntu CPU load', pct: Math.min(100, 100 * pc.wsl.load1 / pc.wsl.cpus), text: pc.wsl.load1.toFixed(2), unit: '', sub: `1-minute average over ${pc.wsl.cpus} CPUs`},
+    {label: 'Ubuntu memory', pct: pct(pc.wsl.ram_used, pc.wsl.ram_total), text: pct(pc.wsl.ram_used, pc.wsl.ram_total), unit: '%', sub: `${gb(pc.wsl.ram_used)} of ${gb(pc.wsl.ram_total)} GB (limit in .wslconfig)`},
+    {label: 'Ubuntu disk', pct: pct(pc.wsl.disk_used, pc.wsl.disk_total), text: pct(pc.wsl.disk_used, pc.wsl.disk_total), unit: '%', sub: `${Math.round(pc.wsl.disk_used / 1073741824)} of ${Math.round(pc.wsl.disk_total / 1073741824)} GB`},
+  ];
+  out.hot = [...out.win, ...(out.wsl || [])].some(g => g.pct >= 85);
+  return out;
+}
+/* gauges keep their place between refreshes: only the numbers and the ring change, so the entry motion plays once */
+function wxFill(el, html, key) {
+  if (el.dataset.key === key) {
+    const tmp = document.createElement('div'); tmp.innerHTML = html;
+    const a = el.querySelectorAll('[data-live]'), b = tmp.querySelectorAll('[data-live]');
+    if (a.length === b.length) { a.forEach((x, i) => { if (x.outerHTML !== b[i].outerHTML) { b[i].style.animation = 'none'; b[i].querySelectorAll('.ws-rise,.ws-gauge,.ws-node,.ws-bar').forEach(g => g.style.animation = 'none'); x.replaceWith(b[i]); } }); return; }
+  }
+  el.dataset.key = key; el.innerHTML = html;
+}
+
+renderPC = function () {
+  const v = wxPcVals(); if (!v) return;
+  const card = (g, i) => `<article class="pccard ws-card ws-rise" data-live style="animation-delay:${(0.08 + i * 0.06).toFixed(2)}s">${wxGauge(g.label, g.pct, g.text, g.unit, true, (0.2 + i * 0.08).toFixed(2))}<h4>${esc(g.label)}</h4><span class="s">${esc(g.sub)}</span></article>`;
+  const at = new Date(last.snapshot.generated_at);
+  let h = `<div class="pcgroup" data-live><h3>Windows</h3><span class="pill ok plain"><i class="ws-dot" style="width:6px;height:6px;border-radius:50%;background:currentColor"></i>Right now</span>${v.hot ? '<span class="pill bad plain">Running hot</span>' : ''}</div><div class="pcrow">${v.win.map(card).join('')}</div>`;
+  h += `<div class="pcgroup"><h3>Ubuntu (WSL)</h3></div>`;
+  h += v.wsl ? `<div class="pcrow">${v.wsl.map((g, i) => card(g, i + 3)).join('')}</div>`
+             : `<div class="pcrow"><article class="pccard"><h4>Ubuntu is off</h4><span class="s">Press Start to turn the runners on.</span></article></div>`;
+  h += `<span class="pcfoot" data-live>Read at ${at.toLocaleDateString([], {day: 'numeric', month: 'short'})}, ${at.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}. Meters turn red at 85%.</span>`;
+  wxFill($('pc'), h, 'pc' + (v.wsl ? 1 : 0));
+};
+
+/* Runners: the picture and the count above the list */
+function wxRunHero() {
+  const box = $('runHero'); if (!box || !last?.snapshot) return;
+  const rs = last.snapshot.runners.filter(r => inRepo(r.repo));
+  const on = rs.filter(r => r.status === 'online').length, busy = rs.filter(r => r.busy).length;
+  const apps = [...new Set(rs.map(r => r.repo))];
+  const say = !rs.length ? 'No runners are set up.' : on === rs.length ? `busy. All ${rs.length} runners online.` : on ? `busy. ${on} of ${rs.length} runners online.` : 'The runners are stopped.';
+  const html = `<section class="pic">${wxOrbit(rs, '.9s')}</section>
+    <section class="dcard"><h3>Right now</h3><span class="big" data-live>${busy} / ${rs.length}</span><span class="cap" data-live>${say}</span>
+      <span class="dnote">${apps.length ? `Workers for ${esc(apps.join(', '))}. Only one big build at a time goes onto the PC.` : ''}</span>
+      <div><button class="btn" data-go="live"><span>Watch live</span>${wxChev}</button></div></section>`;
+  const key = JSON.stringify(rs.map(r => [r.name, r.status, r.busy]));
+  if (box.dataset.key !== key) { box.dataset.key = key; box.innerHTML = html; }
+}
+
+/* Dashboard */
+function renderDash() {
+  const el = $('dashGrid'); if (!el) return;
+  const s = last?.snapshot;
+  if (!s) { el.innerHTML = '<div class="dcard" style="grid-column:1/-1"><span class="dnote">Waiting for the dashboard data. Nothing is shown until it can be read.</span></div>'; return; }
+  const f = lastFlows || {tasks: [], runners: []};
+  const items = (s.items || []).filter(i => inRepo(i.repo));
+  const prs = items.filter(i => i.kind === 'pr'), issues = items.filter(i => i.kind === 'issue');
+  const runners = s.runners.filter(r => inRepo(r.repo));
+  const on = runners.filter(r => r.status === 'online').length, busy = runners.filter(r => r.busy).length;
+  const tasks = (f.tasks || []).filter(t => t.status !== 'completed' && inRepo(t.repo));
+  const t0 = tasks[0];
+  const apps = [...new Set(s.runners.map(r => r.repo))];
+  const kpi = (go_, label, n, cap, dot, i) => `<button class="dcard ws-card ws-rise ws-s3" data-go="${go_}" style="animation-delay:${(0.05 + i * 0.05).toFixed(2)}s"><span class="lab">${dot ? '<i class="ws-dot"></i>' : ''}<span>${label}</span></span><span class="big" data-live>${n}</span><span class="cap" data-live>${esc(cap)}</span></button>`;
+  const head = (title, go_, extra) => `<div class="dhead2"><h3>${title}</h3>${extra || ''}<button class="seeall" data-go="${go_}"><span>See all</span>${wxChev}</button></div>`;
+  const item = (attrs, r, title, sub, side, pillHtml, i) => `<button class="ditem ws-rise" ${attrs} data-r="${esc(r)}" style="animation-delay:${(0.35 + i * 0.07).toFixed(2)}s"><i class="sq"></i><span class="tx"><b>${title}</b><span>${sub}</span></span>${side ? `<span class="side">${side}</span>` : ''}${pillHtml || ''}</button>`;
+  const none = (t) => `<span class="dnote" style="border-top:1px solid var(--line);padding-top:12px">${t}</span>`;
+  const prPill = (i) => i.draft ? pill('idle', 'Draft', true) : (i.checks === 'failing' || i.gate_bad) ? pill('bad', 'Checks fail', true) : i.block ? pill('warn', 'Not ready', true) : pill('ok', 'Ready to merge', true);
+  const runPill = (r) => r.status !== 'completed' ? (r.status === 'queued' ? pill('warn', 'Queued', true) : pill('run', 'Running', true))
+    : r.conclusion === 'success' ? pill('ok', 'Success', true) : r.conclusion === 'failure' ? pill('bad', 'Failed', true) : pill('idle', (r.conclusion || 'Ended').replace(/_/g, ' '), true);
+
+  let h = kpi('live', 'Running now', tasks.length, t0 ? `${t0.repo} ${(t0.workflow || t0.label || 'job').toLowerCase()} ${t0.where === 'github' ? "on GitHub's machine" : 'on your PC'}` : 'nothing is running', tasks.length > 0, 0)
+    + kpi('prs', 'Pull requests', prs.length, `open across your ${REPOS.length} apps`, false, 1)
+    + kpi('issues', 'Issues', issues.length, 'open', false, 2)
+    + kpi('runners', 'Runners', on, !runners.length ? 'none set up' : on === runners.length ? `all online, ${busy} busy` : `of ${runners.length} online, ${busy} busy`, false, 3);
+
+  /* the big card: the release that is running, else the latest one that finished */
+  const rels = (f.tasks || []).filter(t => t.lane === 'release' && inRepo(t.repo));
+  const liveRel = rels.find(t => t.status !== 'completed');
+  const st = f.rel_stages || ['Setup', 'Web build', 'Signed AAB', 'Bundle check', 'Upload to Play', 'Tester link', 'Done'];
+  if (liveRel) {
+    const t = liveRel, cur = Math.min(st.length - 1, Math.max(0, t.rel_stage || 0)), upl = cur >= 4;
+    const where = t.where === 'github' ? "GitHub's machine" : t.runner ? 'Your PC' : 'A worker';
+    const mid = t.where === 'github' ? WX.GH : '<svg class="i" style="width:24px;height:24px"><use href="#i-pc"/></svg>';
+    const packs = '<span class="ws-pack"></span><span class="ws-pack" style="animation-delay:.6s"></span><span class="ws-pack" style="animation-delay:1.2s"></span>';
+    h += `<div class="dhero" data-live><article class="relhero ws-live" data-r="${esc(t.repo)}"><span class="ws-sheen" aria-hidden="true"></span>
+      <div class="rh-top"><div class="rh-id"><div class="rh-meta">${wxPill('run', 'Live', true)}<span>${esc(t.workflow || 'Play Store release')}</span><span class="monot">main · ${esc(t.commit || '')}</span></div><h3>${esc(t.title || t.label || 'Release')}</h3></div>
+        <div class="rh-time"><span class="big" data-since="${new Date(Date.now() - (t.running_s || 0) * 1000).toISOString()}">${dur(t.running_s)}</span><span>step ${cur + 1} of ${st.length}</span></div></div>
+      <div class="rh-flow" role="group" aria-label="Where this run is">
+        <div class="rh-node"><div class="disc ws-node done">${wxSq(t.repo)}</div><b>${esc(t.repo)}</b><span>Code pushed</span></div>
+        <div class="rh-line" aria-hidden="true">${upl ? '<span class="ws-bar fill"></span>' : packs}</div>
+        <div class="rh-node"><div class="disc ws-node ws-ring">${mid}</div><b>${esc(where)}</b><span>${esc(t.step || 'Working')}</span></div>
+        <div class="rh-line" aria-hidden="true">${upl ? packs : ''}</div>
+        <div class="rh-node"><div class="disc ws-node ${upl ? 'ws-float' : ''}">${WX.GP}</div><b>Google Play</b><span>${upl ? 'Receiving upload' : 'Waiting for the signed bundle'}</span></div>
+      </div>
+      <ol class="rh-steps" aria-label="Steps">${st.map((x, i) => `<li><button tabindex="-1" class="${i < cur ? 'done' : i === cur ? 'now' : ''}"><span class="bar ${i === cur ? 'ws-now' : 'ws-bar'}"></span><span class="lab"><span>${esc(x)}</span></span></button></li>`).join('')}</ol>
+      <div class="rh-foot"><span class="nowl"><i class="ws-dot"></i><span>${esc(t.step || st[cur])}</span><span class="ws-caret" aria-hidden="true" style="display:inline-block;width:7px;height:14px;background:var(--accent);margin-left:2px"></span></span><span class="next"></span>
+        <button class="btn" data-go="live"><span>Watch live</span>${wxChev}</button></div></article></div>`;
+  } else {
+    const done = (s.releases || []).filter(r => inRepo(r.repo) && r.run && r.run.status === 'completed').sort((a, b) => new Date(b.run.updated_at || b.run.created_at) - new Date(a.run.updated_at || a.run.created_at))[0];
+    const c = done && done.run, cok = c && c.conclusion === 'success';
+    h += `<div class="dhero" data-live><article class="dcard rh-quiet ws-rise" ${done ? `data-r="${esc(done.repo)}"` : ''} style="animation-delay:.25s">
+      <div class="rh-meta" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:13px;color:var(--muted)">${pill('idle', 'No release running', true)}${c ? `${cok ? pill('ok', 'Released', true) : pill('bad', 'Failed', true)}<span>Latest: ${esc(done.workflow || 'Play Store release')}</span>${wxSq(done.repo)}<b style="color:var(--ink)">${esc(done.repo)}</b>` : ''}</div>
+      <h3>${c ? esc(c.head || c.title || done.main_title || 'Release') : 'No release has finished yet.'}</h3>
+      ${c ? `<span class="dnote">${c.version_name ? 'Version ' + esc(c.version_name) : ''}${c.version_code ? ' · build ' + esc(c.version_code) : ''}${c.track ? ' · ' + esc(c.track) + ' track' : ''} · ${esc(when(c.updated_at || c.created_at))}</span>` : ''}
+      <div style="display:flex;flex-wrap:wrap;gap:10px"><button class="btn" data-go="history"><span>App history</span>${wxChev}</button>${c && c.id ? `<button class="btn" data-kind="run" data-repo="${esc(done.repo)}" data-id="${c.id}"><span>Open run</span></button>` : ''}</div></article></div>`;
+  }
+
+  const v = wxPcVals();
+  const gs = v ? [v.win[0], v.win[1], v.win[2], ...(v.wsl ? [v.wsl[1]] : [])] : [];
+  h += `<section class="dcard ws-card ws-rise ws-s4" data-live style="animation-delay:.38s">${head('PC health', 'pc', v && v.hot ? pill('bad', 'Running hot', true) : '')}
+    ${v ? `<div class="dgauges">${gs.map((g, i) => `<div class="gz">${wxGauge(g.label, g.pct, g.unit ? Math.round(g.pct) : g.text, g.unit, false, (0.5 + i * 0.08).toFixed(2))}<span>${esc(g.label)}</span></div>`).join('')}</div><span class="dnote">Read at ${esc(when(s.generated_at))}</span>` : none('No reading from the PC yet.')}</section>`;
+
+  h += `<section class="dcard ws-card ws-rise ws-s4" data-live style="animation-delay:.45s">${head('Pull requests', 'prs')}<div class="dlist">${prs.slice(0, 3).map((i, k) =>
+      item(`data-kind="pr" data-repo="${esc(i.repo)}" data-id="${i.number}"`, i.repo, `${esc(i.title)} #${i.number}`, `${esc(i.repo)} · ${esc((i.author || '').replace('[bot]', ''))}`, '', prPill(i), k)).join('') || none('No open pull requests.')}</div></section>`;
+  h += `<section class="dcard ws-card ws-rise ws-s4" data-live style="animation-delay:.52s">${head('Issues', 'issues')}<div class="dlist">${issues.slice(0, 3).map((i, k) =>
+      item(`data-kind="issue" data-repo="${esc(i.repo)}" data-id="${i.number}"`, i.repo, `${esc(i.title)} #${i.number}`, esc(i.repo), '', pill('idle', i.comments != null ? `${i.comments} comment${i.comments === 1 ? '' : 's'}` : age(i.updated_at || i.created_at) + ' ago', true), k)).join('') || none('No open issues.')}</div></section>`;
+
+  const hApps = typeof appHist !== 'undefined' && appHist ? appHist.apps.filter(a => inRepo(a.repo)) : null;
+  const appRows = hApps
+    ? hApps.map((a, k) => { const c = a.current, n = a.next || {};
+        const p = a.error ? pill('bad', 'Could not read', true) : !a.on_main ? pill('idle', 'Not set up yet', true) : a.in_progress ? pill('run', 'Building release', true) : n.available ? pill('warn', c ? 'New version waiting' : 'Never published', true) : pill('ok', 'Up to date', true);
+        return item('data-go="history"', a.repo, esc(a.repo), c ? `${esc(c.version_name || '?')} · build ${esc(c.version_code || '?')}` : 'no release yet', '', p, k); }).join('')
+    : (s.releases || []).filter(r => inRepo(r.repo)).map((r, k) => { const c = r.last_success;
+        return item('data-go="history"', r.repo, esc(r.repo), c && (c.version_name || c.version_code) ? `${esc(c.version_name || '?')} · build ${esc(c.version_code || '?')}` : 'no release yet', '', r.in_progress ? pill('run', 'Building release', true) : '', k); }).join('');
+  h += `<section class="dcard ws-card ws-rise ws-s4" data-live style="animation-delay:.59s">${head('Apps', 'history')}<div class="dlist">${appRows || none('No apps to show.')}</div></section>`;
+
+  const runs = s.runs.filter(r => inRepo(r.repo)).slice(0, 5);
+  h += `<section class="dcard ws-card ws-rise ws-s7" data-live style="animation-delay:.66s">${head('Recent runs', 'runs')}<div class="dlist">${runs.map((r, k) =>
+      item(`data-kind="run" data-repo="${esc(r.repo)}" data-id="${r.id}"`, r.repo, esc(r.workflow), esc(r.repo), esc((r.runners || [])[0] ? (/^GitHub Actions/.test(r.runners[0]) ? "GitHub's machine" : r.runners[0].replace(/^mani-pc-/, '')) : ''), runPill(r), k)).join('') || none('No runs in the last few hours.')}</div></section>`;
+  h += `<section class="dcard ws-card ws-rise ws-s5" data-live style="animation-delay:.73s">${head('Runners', 'runners', pill(on ? 'ok' : 'idle', `${on} online`, true))}${wxOrbit(runners, '.9s')}
+      <span class="dnote">${!runners.length ? 'No runners are set up.' : !on ? 'The runners are stopped. Press Start on Live to turn them on.' : busy ? `${busy} busy, ${on - busy} idle.` : 'All idle.'}</span></section>`;
+  wxFill(el, h, 'dash' + (liveRel ? 1 : 0) + repoFilter);
+  if (typeof appHist !== 'undefined' && !appHist && !WX.histAsked && typeof loadHistory === 'function') { WX.histAsked = true; Promise.resolve(loadHistory()).then(() => { if (view === 'dash') renderDash(); }).catch(() => {}); }
+}
+
+/* keep the new pieces in step with every refresh */
+const wxRender0 = render;
+render = function (data) { wxRender0(data); wxRunHero(); if (view === 'dash') renderDash(); };
+const wxFlows0 = renderFlows;
+renderFlows = function (f) { wxFlows0(f); if (view === 'dash') renderDash(); };
+
+/* Runners page: picture + Start/Stop under the title */
+(() => {
+  const sec = document.querySelector('.view[data-v="runners"]'); if (!sec) return;
+  const head = sec.querySelector('.vhead');
+  head.insertAdjacentHTML('afterend', `<div class="runbtns" style="margin:-6px 0 20px"><button class="btn" data-start-runners>Start</button><button class="btn" id="runStop">Stop</button></div><div class="runhero" id="runHero"></div>`);
+  $('runStop').onclick = () => $('btnStop').click();
+})();
+
+
+/* first paint with the new layouts */
+window.lastKey = null; WX.kpiHtml = '';
+if (last) render(last);
+if (lastFlows) renderFlows(lastFlows);
+$('ctxText').innerHTML = ctxLabel();
+(() => { const v = (location.hash || '').slice(1).split('&')[0]; if (TITLES[v] && v !== view) go(v); })();
+if (view === 'dash') renderDash();
+
 </script>
 </body>
 </html>
