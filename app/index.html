@@ -1314,12 +1314,26 @@ function renderHistory() {
           <span class="sub">Press Publish app to build it. Google Play gives it the next build number.</span></div>`
       : `<div class="hnext"><b>Next version: none waiting</b><span class="sub">Main (${esc((a.main_sha || '').slice(0, 7))}) is the commit already on Google Play.</span></div>`;
     const links = relLinks(c, a.repo);
-    const acts = `<div class="acts">
+    const d = a.deploy || {};
+    const live = d.error ? `<div class="hnext"><b>Live: could not read</b><span class="sub">${esc(d.error)}</span></div>`
+      : !d.set_up ? (d.block ? `<div class="hnext"><b>Live: not set up yet</b><span class="sub">${esc(d.block)}</span></div>` : '')
+      : `<div class="hnext ${d.ahead ? 'yes' : ''}" data-live="${esc(a.repo)}">
+          <b>Live: ${d.in_progress ? 'deploying now' : d.current ? (d.ahead ? `${d.ahead} change${d.ahead === 1 ? '' : 's'} not live yet` : 'up to date') : 'never deployed'}</b>
+          <span class="sub">${esc(d.live || '')}</span>
+          ${d.current ? `<span class="sub">Live now: ${gh(a, 'commit/' + esc(d.current.commit), esc(d.current.commit.slice(0, 7)))} ${esc(d.current.title || '')} · deployed ${esc(whenFull(d.current.at))}${d.current.by ? ' by ' + esc(d.current.by) : ''}</span>` : ''}
+          ${(d.commits || []).length ? `<ul>${d.commits.map(k => `<li>${esc(k.title)}</li>`).join('')}</ul>` : ''}
+          ${(d.needs_play || []).length ? `<span class="sub"><b>Also needs a Play release:</b> main changes the phone app itself (${d.needs_play.slice(0, 4).map(esc).join(', ')}${d.needs_play.length > 4 ? ', …' : ''}). Deploy updates the screens; press Publish app for the rest.</span>` : ''}
+          <div class="acts" style="margin-top:6px"><button class="btn sm primary" data-deploy="${esc(a.repo)}" ${d.block ? 'disabled' : ''}>Deploy</button>
+          ${(d.runs || []).length ? `<a href="${esc(d.runs[0].url)}" target="_blank" rel="noopener">Last deploy run</a>` : ''}</div>
+          ${d.block ? `<div class="why">${esc(d.block)}</div>` : ''}
+        </div>`;
+    const acts = `${live}<div class="acts">
         <select data-track="${esc(a.repo)}" ${a.block ? 'disabled' : ''} aria-label="Track"><option value="internal">Internal testing</option><option value="alpha">Alpha (internal + alpha)</option></select>
         <button class="btn sm primary" data-publish="${esc(a.repo)}" ${a.block ? 'disabled' : ''}>Publish app</button>
         ${a.has_promote ? `<button class="btn sm" data-promote="${esc(a.repo)}" ${!a.on_main || a.in_progress ? 'disabled' : ''}>Promote…</button>` : ''}
         ${a.runs.length ? `<button class="btn sm" data-kind="run" data-repo="${esc(a.repo)}" data-id="${a.runs[0].id}">View last run</button>` : ''}
         ${gh(a, 'pulls', 'Pull requests')}
+        ${a.build_on ? `<label class="sub" style="display:inline-flex;align-items:center;gap:6px">Builds on <select data-buildon="${esc(a.repo)}" aria-label="Where ${esc(a.repo)} builds"><option value="github" ${a.build_on === 'github' ? 'selected' : ''}>GitHub</option><option value="pc" ${a.build_on === 'pc' ? 'selected' : ''}>My PC (backup)</option></select></label>` : ''}
       </div>${links ? `<div class="rellinks" style="margin-top:10px">${links}</div>` : ''}${a.block ? `<div class="why">${esc(a.block)}</div>` : ''}`;
     const rows = a.runs.map(r => {
       const ok = r.status === 'completed' && r.conclusion === 'success';
@@ -1342,6 +1356,15 @@ function renderHistory() {
   }).join('') || emptyState('No apps here', repoFilter ? 'Try "All apps".' : 'No app has publishing set up.');
 }
 document.addEventListener('click', e => { if (e.target.closest('#histRefresh')) loadHistory(true); });
+document.addEventListener('change', async e => {
+  const sel = e.target.closest('[data-buildon]');
+  if (!sel) return;
+  const repoName = sel.dataset.buildon, where = sel.value, was = where === 'pc' ? 'github' : 'pc';
+  const ok = await ask(`Build ${repoName} on ${where === 'pc' ? 'your PC' : 'GitHub'}?`,
+    where === 'pc' ? `Publish and Deploy for ${repo(repoName)} will run on <b>your PC</b>. Use this when GitHub is down or its free build time has run out. The PC must be on.`
+                   : `Publish and Deploy for ${repo(repoName)} will run on <b>GitHub's machines</b>, so they work while the PC is off. This uses GitHub's free build time.`, 'Switch');
+  if (ok) relAct({action: 'build_on', repo: repoName, where}); else sel.value = was;
+});
 
 function renderKpis() {
   const s = last?.snapshot; if (!s) return;
@@ -2071,13 +2094,26 @@ async function relAct(payload) {
   if (view === 'history') setTimeout(() => loadHistory(true), 5000);
 }
 document.addEventListener('click', async e => {
+  const db = e.target.closest('[data-deploy]');
+  if (db) {
+    const repoName = db.dataset.deploy, a = (appHist?.apps || []).find(x => x.repo === repoName), d = a?.deploy || {};
+    if (!d.set_up || d.block) { if (d.block) toast(d.block, true); return; }
+    const ok = await ask(`Deploy ${repoName} live?`,
+      `${repo(repoName)} puts <b>main</b> live: ${esc(d.live || '')}. People get it the next time they open the app, without a Play release.<br><br>
+       Commit: <b>${esc(a.main_title || '')}</b> <code>${esc((a.main_sha || '').slice(0, 7))}</code>
+       ${d.ahead ? `<br>${d.ahead} change${d.ahead === 1 ? '' : 's'} since the live version.` : ''}
+       ${(d.needs_play || []).length ? `<div class="note" style="margin-top:12px">Main also changes the phone app itself (${d.needs_play.slice(0, 4).map(esc).join(', ')}). Those parts need Publish app as well.</div>` : ''}
+       ${repoName === 'Lapi' ? `<div class="note" style="margin-top:12px">Lapi rule: nothing deploys without Mani's say. Pressing Deploy is that say for this version.</div>` : ''}`, 'Deploy');
+    if (ok) relAct({action: 'deploy', repo: repoName});
+    return;
+  }
   const pb = e.target.closest('[data-publish]');
   if (pb) {
     const repoName = pb.dataset.publish, r = (last?.snapshot?.releases || []).find(x => x.repo === repoName);
     if (!r || r.block) { if (r?.block) toast(r.block, true); return; }
     const track = (pb.closest('.acts')?.querySelector('[data-track]') || document.querySelector(`[data-track="${CSS.escape(repoName)}"]`)).value;
     const ok = await ask(`Publish ${repoName} to ${track === 'alpha' ? 'Internal + Alpha' : 'Internal testing'}?`,
-      `${repo(repoName)} builds <b>main</b> on your PC, signs it and uploads it to Google Play.<br><br>
+      `${repo(repoName)} builds <b>main</b> on ${(appHist?.apps || []).find(x => x.repo === repoName)?.build_on === 'github' ? "GitHub's machines" : 'your PC'}, signs it and uploads it to Google Play.<br><br>
        Commit: <b>${esc(r.main_title)}</b> <code>${esc(r.main_sha.slice(0, 7))}</code><br>Track: <b>${track === 'alpha' ? 'internal + alpha (both)' : 'internal'}</b>
        ${r.last_success ? `<br>Last published: versionCode ${esc(r.last_success.version_code || '?')} (commit ${esc((r.last_success.commit || '').slice(0, 7))})` : '<br>This will be the first release.'}
        ${branchFilter && branchFilter !== 'main' ? `<div class="note" style="margin-top:12px">You are looking at <b>${esc(branchFilter)}</b>, but Publish always builds <b>main</b>. Merge your branch first to publish it.</div>` : ''}
