@@ -689,6 +689,10 @@ def act(body):
     repo, n, action = body.get("repo"), body.get("number"), body.get("action")
     if action in ("publish", "promote"):
         return dispatch_release(body, token)
+    if action == "deploy":
+        return dispatch_deploy(body, token)
+    if action == "build_on":
+        return set_build_on(body, token)
     if action == "cancel_build":
         return cancel_build(body, token)
     if action == "runner":
@@ -1059,7 +1063,12 @@ REL_STAGES = ["Setup", "Web build", "Signed AAB", "Bundle check", "Upload to Pla
 
 def is_release_wf(name):
     n = (name or "").lower()
-    return "play store" in n or "play-release" in n or "play release" in n or "promote" in n
+    return "play store" in n or "play-release" in n or "play release" in n or "promote" in n or "live deploy" in n
+
+
+def is_test_build(r):
+    """A run of the release workflow that only built and checked the bundle (dry_run): nothing reached Google Play."""
+    return "test build" in (r.get("display_title") or "").lower()
 
 
 def release_stage(jobs, status, conclusion):
@@ -1549,7 +1558,8 @@ def flows():
                 tasks.append({"lane": "release", "id": r["id"], "repo": repo, "workflow": r["name"],
                               "title": (r.get("head_commit") or {}).get("message", "").split("\n")[0][:120] or r.get("display_title"),
                               "commit": r["head_sha"][:7], "runner": runner, "status": r["status"], "conclusion": r["conclusion"],
-                              "rel_stage": idx, "step": step, "failed": failed, "label": "Promoting release" if "promote" in r["name"].lower() else "Building release",
+                              "rel_stage": idx, "step": step, "failed": failed, "label": "Promoting release" if "promote" in r["name"].lower() else "Deploying live" if "live deploy" in r["name"].lower()
+                              else "Test build (nothing uploaded)" if is_test_build(r) else "Building release",
                               "detail": step, "claude": False, "claude_now": False, "stage": 3, "link": None,
                               "created_at": r["created_at"], "running_s": int((end - started).total_seconds()), "url": r["html_url"],
                               "version_code": info.get("version_code"), "version_name": info.get("version_name"),
@@ -1913,6 +1923,7 @@ def release_summary(repo, token):
         out["block"] = f"Workflow not on main yet (merge PR #{prn})" if prn else "Workflow not on main yet"
         return out
     runs = gh_get(f"repos/{full(repo)}/actions/workflows/play-release.yml/runs?per_page=10", token).get("workflow_runs", [])
+    runs = [x for x in runs if not is_test_build(x)]
     out["in_progress"] = any(x["status"] != "completed" for x in runs)
     for x in runs:
         if x["status"] == "completed" and x["conclusion"] == "success":
@@ -2058,7 +2069,7 @@ def app_history_one(repo, token):
         runs = []
         if summ["on_main"]:
             rel = gh_get(f"{base}/play-release.yml/runs?per_page=15", token).get("workflow_runs", [])
-            runs += [_history_run(repo, r, "publish", token) for r in rel]
+            runs += [_history_run(repo, r, "publish", token) for r in rel if not is_test_build(r)]
             if summ["has_promote"]:
                 pro = gh_get(f"{base}/play-promote.yml/runs?per_page=10", token).get("workflow_runs", [])
                 runs += [_history_run(repo, r, "promote", token) for r in pro]
@@ -2080,11 +2091,150 @@ def app_history_one(repo, token):
             except Exception:  # noqa: BLE001
                 pass             # the count is unknown; main still differs from the released commit
         pkg = PLAY_APPS.get(repo, (None, None))[0]
+        try:
+            deploy = deploy_summary(repo, token, summ["main_sha"], (current or {}).get("commit"))
+        except Exception as e:  # noqa: BLE001
+            deploy = {"set_up": False, "error": mask_secrets(str(e))[:240]}
+        try:
+            where = build_on(repo, token)
+        except Exception:  # noqa: BLE001
+            where = None       # unknown: the page shows no switch rather than a guess
         return {"repo": repo, "github": full(repo), "package": pkg, "on_main": summ["on_main"], "has_promote": summ["has_promote"],
                 "block": summ.get("block"), "in_progress": summ["in_progress"], "main_sha": summ["main_sha"],
-                "main_title": summ["main_title"], "current": current, "next": nxt, "runs": runs}
+                "main_title": summ["main_title"], "current": current, "next": nxt, "runs": runs, "deploy": deploy,
+                "build_on": where}
     except Exception as e:  # noqa: BLE001
         return {"repo": repo, "error": mask_secrets(str(e))[:240]}
+
+
+# ---------------------------------------------------------------- Deploy (live content, no Play release)
+# An app opts in with two files on main: .workshop/deploy.json and .github/workflows/live-deploy.yml.
+# deploy.json: {"live": "where Deploy puts it, in plain words",
+#               "native": ["regexes of files that change the phone app itself (they need a Play release)"]}
+# live-deploy.yml runs on GitHub's machines (or the app's own server), so Deploy works while the PC is off.
+DEPLOY_WF = "live-deploy.yml"
+DEPLOY_CFG = ".workshop/deploy.json"
+
+
+def deploy_cfg(repo, token):
+    """The app's deploy.json from main, or None when the app has no Deploy."""
+    import base64
+    try:
+        f = gh_get(f"repos/{full(repo)}/contents/{DEPLOY_CFG}?ref=main", token)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    cfg = json.loads(base64.b64decode(f.get("content") or "").decode("utf-8"))
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{DEPLOY_CFG} is not a JSON object")
+    native = cfg.get("native") or []
+    if not isinstance(native, list) or not all(isinstance(x, str) for x in native):
+        raise ValueError(f"{DEPLOY_CFG}: native must be a list of patterns")
+    return {"live": str(cfg.get("live") or "")[:200], "native": native}
+
+
+def native_changes(patterns, files):
+    """Changed files that alter the phone app itself, so they reach phones only through a Play release."""
+    import re
+    out = []
+    for f in files:
+        name = f.get("filename") or ""
+        for p in patterns:
+            try:
+                if re.search(p, name):
+                    out.append(name)
+                    break
+            except re.error:
+                continue
+    return out
+
+
+def deploy_summary(repo, token, main_sha, play_commit):
+    """What is live for an app, whether main is newer, and whether main also needs a Play release."""
+    cfg = deploy_cfg(repo, token)
+    if cfg is None:
+        return {"set_up": False}
+    if not on_main(repo, f".github/workflows/{DEPLOY_WF}", token):
+        return {"set_up": False, "live": cfg["live"], "block": f"{DEPLOY_WF} is not on main yet"}
+    runs = gh_get(f"repos/{full(repo)}/actions/workflows/{DEPLOY_WF}/runs?per_page=10", token).get("workflow_runs", [])
+    in_progress = any(x["status"] != "completed" for x in runs)
+    ok = next((x for x in runs if x["status"] == "completed" and x["conclusion"] == "success"), None)
+    current = None
+    if ok:
+        current = {"id": ok["id"], "commit": ok["head_sha"], "at": ok["updated_at"], "url": ok["html_url"],
+                   "title": (ok.get("head_commit") or {}).get("message", "").split("\n")[0][:120],
+                   "by": (ok.get("triggering_actor") or ok.get("actor") or {}).get("login")}
+    out = {"set_up": True, "live": cfg["live"], "in_progress": in_progress, "current": current,
+           "ahead": None, "commits": [], "needs_play": [], "block": None,
+           "runs": [{"id": x["id"], "status": x["status"], "conclusion": x["conclusion"], "url": x["html_url"],
+                     "created_at": x["created_at"], "commit": x["head_sha"],
+                     "by": (x.get("triggering_actor") or x.get("actor") or {}).get("login")} for x in runs[:5]]}
+    if current and current["commit"] == main_sha:
+        out["ahead"] = 0
+    elif current:
+        cmp = gh_get(f"repos/{full(repo)}/compare/{current['commit']}...{main_sha}", token)
+        out["ahead"] = cmp.get("ahead_by")
+        out["commits"] = [{"sha": c["sha"], "title": (c["commit"]["message"] or "").split("\n")[0][:120]}
+                          for c in cmp.get("commits", [])[-8:]][::-1]
+    # the phone app on Play: does main change it since the last Play release? Then Deploy alone is not enough.
+    if play_commit and not main_sha.startswith(play_commit[:7]) and cfg["native"]:
+        cmp = gh_get(f"repos/{full(repo)}/compare/{play_commit}...{main_sha}", token)
+        out["needs_play"] = native_changes(cfg["native"], cmp.get("files", []))[:20]
+    if in_progress:
+        out["block"] = "A deploy is running right now"
+    elif out["ahead"] == 0:
+        out["block"] = f"Main ({main_sha[:7]}) is already live"
+    return out
+
+
+BUILD_VAR = "BUILD_ON"   # repo variable read by the workflows: "pc" = Mani's PC runner, anything else = GitHub's machines
+
+
+def build_on(repo, token):
+    """Where this app's release and deploy workflows run: "github" (default) or "pc"."""
+    try:
+        v = gh_get(f"repos/{full(repo)}/actions/variables/{BUILD_VAR}", token).get("value")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        v = None
+    return "pc" if (v or "").strip().lower() == "pc" else "github"
+
+
+def set_build_on(body, token):
+    """Switch an app's builds between GitHub's machines and the PC. Only called after Mani confirmed in the page."""
+    repo, where = body.get("repo"), body.get("where")
+    if repo not in release_repos():
+        return 400, {"message": "unknown app"}
+    if where not in ("github", "pc"):
+        return 400, {"message": "Pick GitHub or PC."}
+    base = f"repos/{full(repo)}/actions/variables"
+    code, res = gh_send("PATCH", f"{base}/{BUILD_VAR}", token, {"name": BUILD_VAR, "value": where})
+    if code == 404:
+        code, res = gh_send("POST", base, token, {"name": BUILD_VAR, "value": where})
+    if code in (201, 204):
+        _history["at"] = 0.0
+        return 200, {"message": f"{repo} now builds on " + ("your PC." if where == "pc" else "GitHub's machines.")}
+    return code, {"message": "GitHub refused: " + str(res.get("message"))}
+
+
+def dispatch_deploy(body, token):
+    """Deploy main live (live-deploy.yml). Only called after Mani confirmed in the page."""
+    repo = body.get("repo")
+    if repo not in release_repos():
+        return 400, {"message": "unknown app"}
+    main_sha = gh_get(f"repos/{full(repo)}/commits/main", token)["sha"]
+    ds = deploy_summary(repo, token, main_sha, None)
+    if not ds.get("set_up"):
+        return 409, {"message": ds.get("block") or f"Deploy is not set up for {repo}."}
+    if ds.get("block"):
+        return 409, {"message": ds["block"]}
+    code, res = gh_send("POST", f"repos/{full(repo)}/actions/workflows/{DEPLOY_WF}/dispatches", token, {"ref": "main"})
+    if code == 204:
+        _history["at"] = 0.0
+        return 200, {"message": f"Deploying {repo} ({main_sha[:7]}). Watch it on the Live page."}
+    return code, {"message": "GitHub refused: " + str(res.get("message"))}
 
 
 def app_history(fresh=False):
