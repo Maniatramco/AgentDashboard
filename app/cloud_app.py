@@ -451,6 +451,11 @@ def main():
     server.daemon_threads = True
     threading.Thread(target=S.refresher, daemon=True).start()
     threading.Thread(target=S.watchdog_loop, daemon=True).start()
+    # the merge gate's GitHub side (screenshots check, starting missing runs, where checks run), so PRs get
+    # checked while the PC is off; the PC's gate does the same and is the backup for the build and review
+    import gate
+    if gate.ENABLED:
+        threading.Thread(target=gate.sweep_loop, daemon=True, name="gate-sweep").start()
     server.serve_forever()
 
 

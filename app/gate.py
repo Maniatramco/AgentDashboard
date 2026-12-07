@@ -1,4 +1,11 @@
-"""Merge gate: checks every open PR on Mani's PC (WSL) without GitHub Actions.
+"""Merge gate: checks every open PR before the dashboard will merge it.
+
+Where it runs: an app with .github/workflows/merge-gate.yml on main is checked on GitHub's machines (the same
+build, tests and Claude review; see "the gate on GitHub's machines" below), and this PC is its backup. The repo
+variable GATE_ON, kept in line with Mani's "Builds on" choice by place_gate, sends an app's checks to the PC
+instead. Everything below describes the PC's own check, which is also what apps without the workflow get.
+
+The PC's check runs in WSL:
 
 For each open, non-draft PR whose head commit has not been checked yet it:
   1. ci-ok     - checks out the commit in WSL and runs the app's build and tests
@@ -45,7 +52,7 @@ _wake = threading.Event()
 
 # Files a PR may never change without Mani doing it himself (signing material and the gate's own config).
 GUARD_PATTERNS = [r"\.jks$", r"\.keystore$", r"(^|/)key\.properties$", r"(^|/)keystore\.properties$",
-                  r"(^|/)google-services\.json$", r"(^|/)\.workshop/"]
+                  r"(^|/)google-services\.json$", r"(^|/)\.workshop/", r"^\.github/workflows/merge-gate\.yml$"]
 
 REVIEW_SCHEMA = {
     "type": "object",
@@ -193,13 +200,9 @@ def post_status(repo, sha, ctx, st, desc, token):
 
 
 def statuses(repo, sha, token):
-    """Latest state per gate context on a commit: {context: (state, description)}."""
-    data = S.gh_get(f"repos/{full(repo)}/commits/{sha}/status?per_page=100", token)
-    out = {}
-    for s in data.get("statuses", []):   # newest first: keep the latest per context
-        if s["context"] in CONTEXTS:
-            out.setdefault(s["context"], (s["state"], s.get("description") or ""))
-    return out
+    """Latest believable state per gate context on a commit: {context: (state, description)}.
+    A pass posted by a workflow counts only when GitHub confirms it came from the merge gate (S.gate_status_ok)."""
+    return {c: (x["state"], x.get("description") or "") for c, x in S.gate_statuses(repo, sha, token).items()}
 
 
 # Errors that come from the PC's setup, not the PR: reported as "error" and checked again later
@@ -605,21 +608,186 @@ def needs_check(repo, sha, mode, token, started_here):
     return ctxs if todo else ()
 
 
-def recheck(repo, sha, token):
-    """Ask for a fresh check of one commit (Re-check in the dashboard): mark it pending; the loop picks it up."""
-    for c in CONTEXTS:
-        post_status(repo, sha, c, "pending", RECHECK_NOTE, token)
+def recheck(repo, sha, token, pr=None):
+    """Ask for a fresh check of one commit (Re-check in the dashboard). On GitHub: start the gate workflow again;
+    on the PC: mark it pending and the loop picks it up. The screenshots check runs again either way."""
+    if pr is not None and github_gate(repo, token):
+        post_status(repo, sha, SHOTS, "pending", RECHECK_NOTE, token)
+        dispatch(repo, pr, sha, token)
+    else:
+        for c in CONTEXTS:
+            post_status(repo, sha, c, "pending", RECHECK_NOTE, token)
     _wake.set()
+
+
+# ---------------------------------------------------------------- the gate on GitHub's machines
+# Each app can carry .github/workflows/merge-gate.yml: the same ci-ok and ai-review checks on GitHub's machines,
+# so PRs are checked while the PC is off. The repo variable GATE_ON says where checks run: "pc" makes the
+# workflow stand down and the PC checks as before; anything else is GitHub, with the PC as the backup.
+# The screenshots check needs only GitHub's API, so the dashboard runs it (the PC and the cloud copy alike).
+GATE_FILE = "merge-gate.yml"
+GATE_VAR = "GATE_ON"
+DISPATCH_AFTER = 2 * 60   # a PR commit with no gate run this long after the push gets one started (a push made
+                          # with a workflow token, such as a screenshots commit, starts no run by itself)
+BACKUP_AFTER = 30 * 60    # the PC checks a commit itself when GitHub has had it this long with no result
+RUN_PATIENCE = 60 * 60    # ...unless a GitHub run for it is still going and younger than this
+PLACE_EVERY = 5 * 60
+_gh_gate = {}             # repo -> (checked_at, bool)
+_placed = {}              # repo -> last placement time
+first_seen = {}           # sha -> when the PC first saw it without a result
+dispatched = set()        # shas this process started a GitHub run for
+
+
+def github_gate(repo, token):
+    """True when the repo's PRs are checked on GitHub: merge-gate.yml is on main and GATE_ON is not "pc"."""
+    hit = _gh_gate.get(repo)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    try:
+        v = S.on_main(repo, S.GATE_WF, token) and S.repo_var(repo, GATE_VAR, token) != "pc"
+    except Exception:  # noqa: BLE001
+        v = hit[1] if hit else False
+    _gh_gate[repo] = (time.time(), v)
+    return v
+
+
+def gate_runs(repo, token):
+    return S.gh_get(f"repos/{full(repo)}/actions/workflows/{GATE_FILE}/runs?per_page=30", token).get("workflow_runs", [])
+
+
+def github_run(repo, sha, token):
+    """The newest GitHub gate run for this commit (its run name carries the commit), or None."""
+    try:
+        return next((r for r in gate_runs(repo, token) if sha in (r.get("display_title") or "")), None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def dispatch(repo, pr, sha, token):
+    """Start the GitHub gate for PR pr at commit sha (from main, so the PR cannot change the checks)."""
+    dispatched.add(sha)
+    code, _ = S.gh_send("POST", f"repos/{full(repo)}/actions/workflows/{GATE_FILE}/dispatches", token,
+                        {"ref": "main", "inputs": {"pr": str(pr), "sha": sha}})
+    return code == 204
+
+
+def _age(iso, now):
+    try:
+        return (now - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds()
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def gate_time(repo, token):
+    """Typical seconds a GitHub gate run takes (median of the last 8 that passed), or None."""
+    took = []
+    for r in gate_runs(repo, token):
+        if r.get("status") == "completed" and r.get("conclusion") == "success" and r.get("run_started_at"):
+            took.append((S.parse_time(r["updated_at"]) - S.parse_time(r["run_started_at"])).total_seconds())
+        if len(took) >= 8:
+            break
+    return S._median(took)
+
+
+def place_gate(repo, token, now=None):
+    """Keep GATE_ON in line with Mani's "Builds on" choice: "pc" and "github" as chosen; in auto, GitHub's machines,
+    unless checks there usually take longer than S.LONG_BUILD_S and the PC is on. Returns where, or None."""
+    now = now or time.time()
+    if now - _placed.get(repo, 0) < PLACE_EVERY:
+        return None
+    _placed[repo] = now
+    if not S.on_main(repo, S.GATE_WF, token):
+        return None
+    mode = S.build_mode(repo, token)
+    if mode in ("pc", "github"):
+        want = mode
+    else:
+        t = gate_time(repo, token)
+        want = "pc" if t and t > S.LONG_BUILD_S and S.pc_online(repo, token) else "github"
+    if S.repo_var(repo, GATE_VAR, token) != want:
+        S.set_repo_var(repo, GATE_VAR, want, token)
+        _gh_gate.pop(repo, None)
+    return want
+
+
+def pc_backup_needed(repo, sha, have, token, now=None):
+    """For a repo checked on GitHub: should the PC check this commit itself? Only when GitHub has had it for
+    BACKUP_AFTER with no result and no run of its own still going (Actions down, out of minutes, a lost run)."""
+    if all(have.get(c, (None,))[0] in ("success", "failure", "error") for c in (CI, AI)):
+        first_seen.pop(sha, None)
+        return False
+    now = now or time.time()
+    if now - first_seen.setdefault(sha, now) < BACKUP_AFTER:
+        return False
+    run = github_run(repo, sha, token)
+    if run and run.get("status") != "completed" and _age(run.get("created_at") or "", datetime.now(timezone.utc)) < RUN_PATIENCE:
+        return False
+    return True
+
+
+def github_side(repo, pr, token, started_here, can_build=True, now=None):
+    """One open PR of a repo checked on GitHub. Runs the screenshots check (GitHub API only); carries a passed result
+    over to a commit that only adds screenshots; starts the GitHub gate for a commit that has none; and, on the PC
+    (can_build), checks it itself as the backup. True when it ran a heavy check (the caller rescans)."""
+    sha = pr["head"]["sha"]
+    have = statuses(repo, sha, token)
+    if have.get(SHOTS, (None,))[0] in (None, "pending"):
+        _shots(repo, pr["number"], sha, token)
+    if CI not in have and AI not in have and carry_over(repo, sha, token):
+        return False
+    done = all(have.get(c, (None,))[0] in ("success", "failure", "error") for c in (CI, AI))
+    nowdt = now or datetime.now(timezone.utc)
+    if not done and sha not in dispatched and _age(pr.get("updated_at") or "", nowdt) >= DISPATCH_AFTER \
+            and github_run(repo, sha, token) is None:
+        dispatch(repo, pr["number"], sha, token)
+    if can_build and sha not in started_here and pc_backup_needed(repo, sha, have, token):
+        started_here.add(sha)
+        check_commit(repo, sha, "pr", pr["base"]["ref"], token, pr["number"], (CI, AI))
+        return True
+    return False
+
+
+def sweep(token):
+    """The GitHub side of the gate for every app, without the PC: placement, screenshots, carry-over and starting
+    runs that are missing. The cloud dashboard runs this every minute; the PC runs it inside scan()."""
+    for repo in list(S.REPOS):
+        try:
+            place_gate(repo, token)
+            if not github_gate(repo, token):
+                continue
+            for pr in S.gh_get(f"repos/{full(repo)}/pulls?state=open&per_page=50", token):
+                if not pr.get("draft"):
+                    github_side(repo, pr, token, set(), can_build=False)
+        except Exception as e:  # noqa: BLE001
+            state["last_error"] = f"{repo}: {type(e).__name__}: {e}"
+
+
+def sweep_loop():
+    while True:
+        try:
+            token = S.token_cached()
+            if token:
+                sweep(token)
+        except Exception as e:  # noqa: BLE001
+            state["last_error"] = f"{type(e).__name__}: {e}"
+        _wake.wait(POLL_SECONDS)
+        _wake.clear()
 
 
 def scan(token, started_here):
     for repo in list(S.REPOS):
         try:
+            place_gate(repo, token)
             prs = S.gh_get(f"repos/{full(repo)}/pulls?state=open&per_page=50", token)
         except Exception:  # noqa: BLE001
             continue
+        on_github = github_gate(repo, token)
         for pr in prs:
             if pr.get("draft"):
+                continue
+            if on_github:
+                if github_side(repo, pr, token, started_here):
+                    return True
                 continue
             sha = pr["head"]["sha"]
             todo = needs_check(repo, sha, "pr", token, started_here)

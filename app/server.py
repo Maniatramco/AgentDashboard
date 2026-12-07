@@ -429,21 +429,82 @@ def token_cached():
 
 GATE_CONTEXTS = ("ci-ok", "ai-review", "screenshots")   # see gate.py
 
+# The merge gate on GitHub's machines (.github/workflows/merge-gate.yml in each app) posts ci-ok and ai-review as
+# github-actions[bot]. Any workflow in the repo can post a status with that name, so a pass from the bot counts only
+# when GitHub confirms it: the status links to a run of merge-gate.yml from main's history, for this very commit,
+# whose job for that context passed. Statuses from Mani's account (the PC, the dashboard) count as they are.
+GATE_WF = ".github/workflows/merge-gate.yml"
+GATE_JOBS = {"ci-ok": "build", "ai-review": "review"}
+GATE_BOT = "github-actions[bot]"
+_trust = {}        # status id -> True (a confirmed pass never changes)
+_on_main_ = {}     # (repo, sha) -> True
+
+
+def on_main_history(repo, sha, token):
+    """True when commit sha is main or behind it, so a workflow run from it used a file that was on main."""
+    if (repo, sha) in _on_main_:
+        return True
+    try:
+        st = gh_get(f"repos/{full(repo)}/compare/{sha}...main", token).get("status")
+    except Exception:  # noqa: BLE001
+        return False
+    if st in ("identical", "ahead"):
+        _on_main_[(repo, sha)] = True
+        return True
+    return False
+
+
+def gate_status_ok(repo, x, sha, token):
+    """Whether a gate commit status may be believed (see GATE_WF). Only a pass needs proof: a failure or a
+    pending can only hold a merge back."""
+    who = ((x.get("creator") or {}).get("login") or "").lower()
+    if who == OWNER.lower():
+        return True
+    if who != GATE_BOT or x.get("context") not in GATE_JOBS:
+        return False
+    if x.get("state") != "success":
+        return True
+    if x.get("id") is not None and _trust.get(x["id"]):
+        return True
+    m = re.match(rf"https://github\.com/{re.escape(full(repo))}/actions/runs/(\d+)(?:$|[/?#])", x.get("target_url") or "")
+    if not m:
+        return False
+    try:
+        run = gh_get(f"repos/{full(repo)}/actions/runs/{m.group(1)}", token)
+        if run.get("path") != GATE_WF or run.get("event") not in ("pull_request_target", "workflow_dispatch"):
+            return False
+        if sha not in (run.get("display_title") or "") or not on_main_history(repo, run.get("head_sha") or "", token):
+            return False
+        jobs = gh_get(f"repos/{full(repo)}/actions/runs/{m.group(1)}/jobs?filter=latest&per_page=20", token).get("jobs", [])
+    except Exception:  # noqa: BLE001
+        return False
+    ok = any(j.get("name") == GATE_JOBS[x["context"]] and j.get("conclusion") == "success" for j in jobs)
+    if ok and x.get("id") is not None:
+        _trust[x["id"]] = True
+    return ok
+
+
+def gate_statuses(repo, sha, token):
+    """The newest believable status per gate context on a commit: {context: status dict}."""
+    st = gh_get(f"repos/{full(repo)}/commits/{sha}/statuses?per_page=100", token)
+    seen = {}
+    for x in st if isinstance(st, list) else st.get("statuses", []):   # newest first
+        if x.get("context") in GATE_CONTEXTS and x["context"] not in seen and gate_status_ok(repo, x, sha, token):
+            seen[x["context"]] = x
+    return seen
+
 
 def checks_summary(repo, sha, token):
     runs = gh_get(f"repos/{full(repo)}/commits/{sha}/check-runs?per_page=50", token).get("check_runs", [])
     items = [{"name": c["name"], "status": c["status"], "conclusion": c["conclusion"], "url": c["html_url"]}
              for c in runs]
-    # merge gate results (commit statuses posted by gate.py on Mani's PC); both must be green to merge
-    st = gh_get(f"repos/{full(repo)}/commits/{sha}/status?per_page=100", token).get("statuses", [])
-    seen = {}
-    for x in st:  # newest first: keep the latest per context
-        seen.setdefault(x["context"], x)
+    # merge gate results (commit statuses from the gate on GitHub or Mani's PC); all must be green to merge
+    seen = gate_statuses(repo, sha, token)
     for ctx in GATE_CONTEXTS:
         x = seen.get(ctx)
         if not x:
             items.append({"name": ctx, "status": "queued", "conclusion": None, "url": None,
-                          "description": "Not checked yet (the PC checks open PRs every minute)"})
+                          "description": "Not checked yet"})
         else:
             done = x["state"] != "pending"
             items.append({"name": ctx, "status": "completed" if done else "in_progress",
@@ -776,8 +837,9 @@ def act(body):
     if action == "recheck":   # run the merge gate again on the PR's current commit
         import gate
         pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
-        gate.recheck(repo, pr["head"]["sha"], token)
-        return 200, {"message": "The PC will check this PR again (screenshots, build, tests and Claude review)."}
+        gate.recheck(repo, pr["head"]["sha"], token, pr["number"])
+        where = "GitHub's machines" if gate.github_gate(repo, token) else "The PC"
+        return 200, {"message": f"{where} will check this PR again (screenshots, build, tests and Claude review)."}
     if action == "merge":
         pr = gh_get(f"repos/{full(repo)}/pulls/{n}", token)
         cstate, _ = checks_summary(repo, pr["head"]["sha"], token)

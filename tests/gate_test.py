@@ -12,6 +12,9 @@ import server as S  # noqa: E402
 import gate  # noqa: E402
 
 
+ME = {"login": "Maniatramco"}   # statuses the PC and the dashboard post
+
+
 class FakeGitHub:
     def __init__(self):
         self.sent = []
@@ -32,9 +35,9 @@ class FakeGitHub:
             return [{"number": 7}]
         if "/issues/" in path and "/comments" in path:
             return self.comments.get(int(path.split("/issues/")[1].split("/")[0]), [])
-        if "/status?" in path:
+        if "/statuses?" in path or "/status?" in path:
             sha = path.split("/commits/")[1].split("/")[0]
-            return {"statuses": self.statuses.get(sha, [])}
+            return self.statuses.get(sha, []) if "/statuses?" in path else {"statuses": self.statuses.get(sha, [])}
         if "/check-runs" in path:
             return {"check_runs": []}
         if "/actions/runs" in path:
@@ -54,7 +57,8 @@ class FakeGitHub:
         if path.endswith("/statuses/" + path.rsplit("/", 1)[1]) and method == "POST":
             sha = path.rsplit("/", 1)[1]
             self.statuses.setdefault(sha, []).insert(0, {"context": body["context"], "state": body["state"],
-                                                         "description": body["description"]})
+                                                         "description": body["description"],
+                                                         "creator": {"login": "Maniatramco"}})
             return 201, {}
         if path.endswith("/merge"):
             return 200, {"merged": True}
@@ -149,7 +153,7 @@ class GateTests(unittest.TestCase):
 
     def _green(self, sha):
         for c in ("ci-ok", "ai-review", "screenshots"):
-            self.gh.statuses.setdefault(sha, []).insert(0, {"context": c, "state": "success", "description": ""})
+            self.gh.statuses.setdefault(sha, []).insert(0, {"context": c, "state": "success", "description": "", "creator": ME})
 
     def test_merge_pins_sha(self):
         self._green("abc123")
@@ -173,7 +177,7 @@ class GateTests(unittest.TestCase):
         self.assertTrue(gate.needs_check("little-kitchen", "zzz", "pr", "t", set()))
         self._green("abc123")
         self.assertFalse(gate.needs_check("little-kitchen", "abc123", "pr", "t", set()))
-        self.gh.statuses["p1"] = [{"context": c, "state": "pending"} for c in ("ci-ok", "ai-review", "screenshots")]
+        self.gh.statuses["p1"] = [{"context": c, "state": "pending", "creator": ME} for c in ("ci-ok", "ai-review", "screenshots")]
         self.assertTrue(gate.needs_check("little-kitchen", "p1", "pr", "t", set()))      # stale after restart
         self.assertFalse(gate.needs_check("little-kitchen", "p1", "pr", "t", {"p1"}))    # running now
 
@@ -291,7 +295,7 @@ class ScreenshotTests(unittest.TestCase):
 
     def test_screenshots_block_merge(self):
         for c, v in (("ci-ok", "success"), ("ai-review", "success"), ("screenshots", "failure")):
-            self.gh.statuses.setdefault("abc123", []).insert(0, {"context": c, "state": v, "description": ""})
+            self.gh.statuses.setdefault("abc123", []).insert(0, {"context": c, "state": v, "description": "", "creator": ME})
         self.assertEqual(S.checks_summary("little-kitchen", "abc123", "t")[0], "failing")
         code, res = S.act({"repo": "little-kitchen", "number": 7, "action": "merge"})
         self.assertEqual(code, 409)
@@ -300,7 +304,7 @@ class ScreenshotTests(unittest.TestCase):
     def test_old_commit_only_gets_the_screenshots_check(self):
         """PRs checked before this check existed get only the cheap screenshots check, not a rebuild."""
         for c in ("ci-ok", "ai-review"):
-            self.gh.statuses.setdefault("abc123", []).insert(0, {"context": c, "state": "success", "description": ""})
+            self.gh.statuses.setdefault("abc123", []).insert(0, {"context": c, "state": "success", "description": "", "creator": ME})
         self.assertEqual(gate.needs_check("little-kitchen", "abc123", "pr", "t", set()), ("screenshots",))
         ran = []
         gate.wsl = lambda *a, **k: ran.append(1) or (0, "")
@@ -315,8 +319,8 @@ class FasterTests(unittest.TestCase):
         S.gh_get, S.gh_send = self.gh.get, self.gh.send
 
     def _passed(self, sha, ci="success", ai="success"):
-        self.gh.statuses[sha] = [{"context": "ci-ok", "state": ci, "description": ""},
-                                 {"context": "ai-review", "state": ai, "description": ""}]
+        self.gh.statuses[sha] = [{"context": "ci-ok", "state": ci, "description": "", "creator": ME},
+                                 {"context": "ai-review", "state": ai, "description": "", "creator": ME}]
 
     def _commit(self, sha, files, parents=("good1",)):
         self.gh.commits[sha] = {"parents": [{"sha": p} for p in parents], "files": files}
