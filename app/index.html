@@ -1334,8 +1334,8 @@ function renderHistory() {
         ${a.has_promote ? `<button class="btn sm" data-promote="${esc(a.repo)}" ${!a.on_main || a.in_progress ? 'disabled' : ''}>Promote…</button>` : ''}
         ${a.runs.length ? `<button class="btn sm" data-kind="run" data-repo="${esc(a.repo)}" data-id="${a.runs[0].id}">View last run</button>` : ''}
         ${gh(a, 'pulls', 'Pull requests')}
-        ${a.build_on ? `<label class="sub" style="display:inline-flex;align-items:center;gap:6px">Builds on <select data-buildon="${esc(a.repo)}" aria-label="Where ${esc(a.repo)} builds"><option value="github" ${a.build_on === 'github' ? 'selected' : ''}>GitHub</option><option value="pc" ${a.build_on === 'pc' ? 'selected' : ''}>My PC (backup)</option></select></label>` : ''}
-      </div>${links ? `<div class="rellinks" style="margin-top:10px">${links}</div>` : ''}${a.block ? `<div class="why">${esc(a.block)}</div>` : ''}`;
+        ${a.build_on ? `<label class="sub" style="display:inline-flex;align-items:center;gap:6px">Builds on <select data-buildon="${esc(a.repo)}" data-was="${esc(a.build_on)}" aria-label="Where ${esc(a.repo)} builds"><option value="auto" ${a.build_on === 'auto' ? 'selected' : ''}>Auto (coordinator decides)</option><option value="github" ${a.build_on === 'github' ? 'selected' : ''}>GitHub</option><option value="pc" ${a.build_on === 'pc' ? 'selected' : ''}>My PC</option></select></label>` : ''}
+      </div>${placeNote(a)}${links ? `<div class="rellinks" style="margin-top:10px">${links}</div>` : ''}${a.block ? `<div class="why">${esc(a.block)}</div>` : ''}`;
     const rows = a.runs.map(r => {
       const ok = r.status === 'completed' && r.conclusion === 'success';
       const detail = r.status === 'completed' && !ok && r.conclusion !== 'cancelled' ? `<div class="err">${esc(r.error || (r.failed_step ? 'Failed at: ' + r.failed_step : 'Did not finish'))}</div>` : (r.review ? reviewPill(r) : '');
@@ -1360,12 +1360,24 @@ document.addEventListener('click', e => { if (e.target.closest('#histRefresh')) 
 document.addEventListener('change', async e => {
   const sel = e.target.closest('[data-buildon]');
   if (!sel) return;
-  const repoName = sel.dataset.buildon, where = sel.value, was = where === 'pc' ? 'github' : 'pc';
-  const ok = await ask(`Build ${repoName} on ${where === 'pc' ? 'your PC' : 'GitHub'}?`,
-    where === 'pc' ? `Publish and Deploy for ${repo(repoName)} will run on <b>your PC</b>. Use this when GitHub is down or its free build time has run out. The PC must be on.`
-                   : `Publish and Deploy for ${repo(repoName)} will run on <b>GitHub's machines</b>, so they work while the PC is off. This uses GitHub's free build time.`, 'Switch');
+  const repoName = sel.dataset.buildon, where = sel.value, was = sel.dataset.was || 'auto';
+  const text = {
+    auto: `For each Publish of ${repo(repoName)} the coordinator picks: short builds (under 10 minutes) on <b>GitHub's machines</b>; longer ones, or any build while GitHub is busy, on <b>your PC</b> when its runners are on. If they are off, GitHub builds it and the dashboard asks you to switch them on.`,
+    github: `Publish for ${repo(repoName)} always runs on <b>GitHub's machines</b>, so it works while the PC is off. This uses GitHub's free build time.`,
+    pc: `Publish for ${repo(repoName)} always runs on <b>your PC</b>. Use this when GitHub is down or its free build time has run out. The PC's runners must be on.`};
+  const ok = await ask(`${repoName}: ${where === 'auto' ? 'let the coordinator decide' : 'build on ' + (where === 'pc' ? 'your PC' : 'GitHub')}?`, text[where], 'Switch');
   if (ok) relAct({action: 'build_on', repo: repoName, where}); else sel.value = was;
 });
+
+// what the coordinator would do for the next Publish of this app, and why
+function placeNote(a) {
+  const p = a.place;
+  if (!p) return '';
+  const where = p.where === 'pc' ? 'your PC' : "GitHub's machines";
+  return `<div class="sub" style="margin-top:8px" data-place="${esc(a.repo)}">Next Publish builds on <b>${where}</b>. ${esc(p.reason || '')}</div>`
+    + (p.alert ? `<div class="why" style="margin-top:6px">${esc(p.alert)} <button class="btn sm good" data-start-runners>Start runners</button></div>` : '');
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-start-runners]')) $('btnStart').click(); });
 
 function renderKpis() {
   const s = last?.snapshot; if (!s) return;
@@ -1606,10 +1618,13 @@ function githubBuilds(f) {
   return (f.tasks || []).filter(t => t.where === 'github' && t.status !== 'completed' && inRepo(t.repo)).map(t => {
     const steps = t.lane === 'release' && st.length ? `<div class="csteps">${st.map((s_, i) => `<b class="${t.failed && i === t.rel_stage ? 'fail' : i < t.rel_stage ? 'done' : i === t.rel_stage ? 'cur' : ''}" title="${esc(s_)}"></b>`).join('')}</div>` : '';
     const step = t.lane === 'release' ? (t.step || '') : (t.detail || t.label || '');
+    const pcOn = (f.runners || []).some(r => r.repo === t.repo && r.status === 'online');
+    const slow = (t.running_s || 0) > 600 && !pcOn
+      ? `<div class="why" style="margin-top:8px">Taking over 10 minutes on GitHub. Switch on your PC's runners to make builds like this faster. <button class="btn sm good" data-start-runners>Start runners</button></div>` : '';
     return `<div class="ccard now gh" data-r="${esc(t.repo)}" data-gh-build="${esc(String(t.id))}">
         <div class="cw"><span class="live"></span><span class="t">${esc(t.lane === 'release' ? t.label : (t.workflow || 'Job'))}</span></div>
         <div class="cm">${repo(t.repo)}<span>running for ${dur(t.running_s)}</span><span>on GitHub's machine</span></div>
-        ${steps}${step ? `<div class="cstep">${esc(step)}</div>` : ''}
+        ${steps}${step ? `<div class="cstep">${esc(step)}</div>` : ''}${slow}
         <div class="cacts">${t.url ? `<a class="btn sm" href="${esc(t.url)}" target="_blank" rel="noopener">Open run</a>` : ''}</div></div>`;
   });
 }
@@ -2130,8 +2145,12 @@ document.addEventListener('click', async e => {
     const repoName = pb.dataset.publish, r = (last?.snapshot?.releases || []).find(x => x.repo === repoName);
     if (!r || r.block) { if (r?.block) toast(r.block, true); return; }
     const track = (pb.closest('.acts')?.querySelector('[data-track]') || document.querySelector(`[data-track="${CSS.escape(repoName)}"]`)).value;
+    const ha = (appHist?.apps || []).find(x => x.repo === repoName)
+      || ((await fetch('/api/history', {headers: {'X-Dashboard': '1'}}).then(x => x.json()).catch(() => ({}))).apps || []).find(x => x.repo === repoName);
+    const pl = ha?.place;
     const ok = await ask(`Publish ${repoName} to ${track === 'alpha' ? 'Internal + Alpha' : 'Internal testing'}?`,
-      `${repo(repoName)} builds <b>main</b> on ${(appHist?.apps || []).find(x => x.repo === repoName)?.build_on === 'github' ? "GitHub's machines" : 'your PC'}, signs it and uploads it to Google Play.<br><br>
+      `${repo(repoName)} builds <b>main</b> on ${pl ? (pl.where === 'pc' ? '<b>your PC</b>' : "<b>GitHub's machines</b>") : 'the machine the coordinator picks'}, signs it and uploads it to Google Play.${pl?.reason ? '<br><span class="sub">' + esc(pl.reason) + '</span>' : ''}
+       ${pl?.alert ? `<div class="note" style="margin-top:10px">${esc(pl.alert)}</div>` : ''}<br><br>
        Commit: <b>${esc(r.main_title)}</b> <code>${esc(r.main_sha.slice(0, 7))}</code><br>Track: <b>${track === 'alpha' ? 'internal + alpha (both)' : 'internal'}</b>
        ${r.last_success ? `<br>Last published: versionCode ${esc(r.last_success.version_code || '?')} (commit ${esc((r.last_success.commit || '').slice(0, 7))})` : '<br>This will be the first release.'}
        ${branchFilter && branchFilter !== 'main' ? `<div class="note" style="margin-top:12px">You are looking at <b>${esc(branchFilter)}</b>, but Publish always builds <b>main</b>. Merge your branch first to publish it.</div>` : ''}
