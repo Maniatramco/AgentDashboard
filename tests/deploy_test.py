@@ -30,7 +30,10 @@ class FakeGitHub:
         self.runs = [run(LIVE)]
         self.compare = {}   # "a...b" -> {"ahead_by", "commits", "files"}
         self.sent = []
-        self.var = None     # the BUILD_ON repo variable
+        self.vars = {}      # repo variables (BUILD_ON, BUILD_MODE)
+        self.runners = []   # the repo's PC runners
+        self.builds = []    # finished play-release runs: (seconds, runner name)
+        self.queued = []    # queued runs: (minutes waiting, labels)
 
     def get(self, path, token, accept=None):
         if path.endswith(f"contents/{S.DEPLOY_CFG}?ref=main"):
@@ -47,18 +50,38 @@ class FakeGitHub:
             return self.compare[path.split("/compare/")[1]]
         if path.endswith("/commits/main"):
             return {"sha": MAIN}
-        if path.endswith("/actions/variables/" + S.BUILD_VAR):
-            if self.var is None:
+        if "/actions/variables/" in path:
+            name = path.rsplit("/", 1)[1]
+            if name not in self.vars:
                 raise urllib.error.HTTPError(path, 404, "nf", {}, None)
-            return {"name": S.BUILD_VAR, "value": self.var}
+            return {"name": name, "value": self.vars[name]}
+        if path.endswith("/actions/runners"):
+            return {"runners": self.runners}
+        if "/actions/workflows/play-release.yml/runs" in path:
+            return {"workflow_runs": [{**run(LIVE, rid=100 + i), "name": "Play Store release"} for i in range(len(self.builds))]}
+        if "/actions/runs?status=queued" in path:
+            now = S.datetime.now(S.timezone.utc)
+            return {"workflow_runs": [{**run(LIVE, status="queued", conclusion=None, rid=200 + i),
+                                       "created_at": (now - S.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                                      for i, (m, _) in enumerate(self.queued)] if "little-kitchen" in path else []}
+        if "/actions/runs/" in path and path.endswith("/jobs?per_page=20"):
+            rid = int(path.split("/actions/runs/")[1].split("/")[0])
+            if rid >= 200:
+                return {"jobs": [{"name": "build", "status": "queued", "conclusion": None, "runner_name": None,
+                                  "labels": self.queued[rid - 200][1], "steps": []}]}
+            secs, runner = self.builds[rid - 100]
+            return {"jobs": [{"name": "build", "status": "completed", "conclusion": "success", "runner_name": runner,
+                              "started_at": "2026-12-07T05:00:00Z",
+                              "completed_at": (S.parse_time("2026-12-07T05:00:00Z") + S.timedelta(seconds=secs)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                              "steps": []}]}
         raise AssertionError("unexpected GET " + path)
 
     def send(self, method, path, token, body=None):
         self.sent.append((method, path, body))
         if "/actions/variables" in path:
-            if method == "PATCH" and self.var is None:
+            if method == "PATCH" and body["name"] not in self.vars:
                 return 404, {"message": "Not Found"}
-            self.var = body["value"]
+            self.vars[body["name"]] = body["value"]
             return (204 if method == "PATCH" else 201), {}
         return 204, {}
 
@@ -68,6 +91,7 @@ class DeployTests(unittest.TestCase):
         self.gh = FakeGitHub()
         self._old = S.gh_get, S.gh_send
         S.gh_get, S.gh_send = self.gh.get, self.gh.send
+        S.job_cache.clear()          # job lists are cached by run id across calls
 
     def tearDown(self):
         S.gh_get, S.gh_send = self._old
@@ -136,19 +160,80 @@ class DeployTests(unittest.TestCase):
 
     def test_builds_on_github_unless_the_variable_says_pc(self):
         self.assertEqual(S.build_on("little-kitchen", "t"), "github")
-        self.gh.var = "PC"
+        self.gh.vars["BUILD_ON"] = "PC"
         self.assertEqual(S.build_on("little-kitchen", "t"), "pc")
-        self.gh.var = "something else"
+        self.assertEqual(S.build_mode("little-kitchen", "t"), "pc")       # set before BUILD_MODE existed
+        self.gh.vars["BUILD_ON"] = "something else"
         self.assertEqual(S.build_on("little-kitchen", "t"), "github")
+        self.assertEqual(S.build_mode("little-kitchen", "t"), "auto")     # default: the coordinator decides
 
-    def test_switch_creates_then_updates_the_variable(self):
+    def test_switch_sets_the_mode_and_where(self):
         code, res = S.act({"action": "build_on", "repo": "little-kitchen", "where": "pc"})
-        self.assertEqual((code, self.gh.var), (200, "pc"))
-        self.assertEqual([m for m, _, _ in self.gh.sent], ["PATCH", "POST"])      # not there yet: created
-        code, res = S.act({"action": "build_on", "repo": "little-kitchen", "where": "github"})
-        self.assertEqual((code, self.gh.var), (200, "github"))
+        self.assertEqual((code, self.gh.vars), (200, {"BUILD_MODE": "pc", "BUILD_ON": "pc"}))
+        code, res = S.act({"action": "build_on", "repo": "little-kitchen", "where": "auto"})
+        self.assertEqual((code, self.gh.vars["BUILD_MODE"], self.gh.vars["BUILD_ON"]), (200, "auto", "pc"))
         self.assertEqual(S.act({"action": "build_on", "repo": "little-kitchen", "where": "moon"})[0], 400)
         self.assertEqual(S.act({"action": "build_on", "repo": "not-an-app", "where": "pc"})[0], 400)
+
+    def place(self, busy=0):
+        return S.choose_place("little-kitchen", "t", "publish", busy=busy)
+
+    def test_short_builds_run_on_github(self):
+        self.gh.builds = [(180, "GitHub Actions 1"), (200, "GitHub Actions 2"), (400, "mani-pc-little-kitchen")]
+        self.gh.runners = [{"status": "online"}]
+        p = self.place()
+        self.assertEqual((p["where"], p["alert"]), ("github", None))
+        self.assertEqual((p["github_s"], p["pc_s"]), (200, 400))
+
+    def test_long_builds_go_to_the_pc_when_it_is_on(self):
+        self.gh.builds = [(870, "GitHub Actions 1"), (420, "mani-pc-book")]
+        self.gh.runners = [{"status": "online"}]
+        p = self.place()
+        self.assertEqual(p["where"], "pc")
+        self.assertIn("14 min on GitHub", p["reason"])
+        self.assertIn("7 min there", p["reason"])
+
+    def test_long_build_with_the_pc_off_stays_on_github_and_asks(self):
+        self.gh.builds = [(870, "GitHub Actions 1")]
+        self.gh.runners = [{"status": "offline"}]
+        p = self.place()
+        self.assertEqual(p["where"], "github")
+        self.assertIn("Start runners", p["alert"])
+
+    def test_busy_github_sends_even_short_builds_to_the_pc(self):
+        self.gh.builds = [(180, "GitHub Actions 1")]
+        self.gh.runners = [{"status": "online"}]
+        self.gh.queued = [(5, ["ubuntu-latest"])]
+        busy = S.github_busy("t")
+        self.assertGreaterEqual(busy, 300)
+        self.assertEqual(self.place(busy)["where"], "pc")
+        self.gh.queued = [(5, ["self-hosted", "mani-pc"])]      # waiting for the PC is not GitHub being busy
+        self.assertEqual(S.github_busy("t"), 0)
+
+    def test_chosen_place_wins_over_auto(self):
+        self.gh.builds = [(870, "GitHub Actions 1")]
+        self.gh.runners = [{"status": "online"}]
+        self.gh.vars["BUILD_MODE"] = "github"
+        self.assertEqual(self.place()["where"], "github")
+        self.gh.vars["BUILD_MODE"] = "pc"
+        self.gh.runners = [{"status": "offline"}]
+        p = self.place()
+        self.assertEqual(p["where"], "pc")
+        self.assertIn("Start runners", p["alert"])
+
+    def test_promote_runs_on_github_in_auto(self):
+        self.gh.builds = [(870, "GitHub Actions 1")]
+        self.gh.runners = [{"status": "online"}]
+        self.assertEqual(S.choose_place("little-kitchen", "t", "promote", busy=0)["where"], "github")
+
+    def test_place_build_sets_build_on_only_when_it_changes(self):
+        self.gh.builds = [(870, "GitHub Actions 1")]
+        self.gh.runners = [{"status": "online"}]
+        S.place_build("little-kitchen", "t", "publish")
+        self.assertEqual(self.gh.vars.get("BUILD_ON"), "pc")
+        self.gh.sent.clear()
+        S.place_build("little-kitchen", "t", "publish")
+        self.assertEqual(self.gh.sent, [])
 
     def test_test_builds_are_not_releases(self):
         self.assertTrue(S.is_test_build({"display_title": "Test build (nothing uploaded)"}))

@@ -273,7 +273,7 @@ def run_jobs(repo, run_obj, token):
         return job_cache[rid]
     jobs = gh_get(f"repos/{full(repo)}/actions/runs/{rid}/jobs?per_page=20", token).get("jobs", [])
     slim = [{"name": j["name"], "status": j["status"], "conclusion": j["conclusion"],
-             "runner": j.get("runner_name"), "started_at": j.get("started_at"),
+             "runner": j.get("runner_name"), "labels": j.get("labels") or [], "started_at": j.get("started_at"),
              "completed_at": j.get("completed_at"), "url": j.get("html_url"),
              "steps": [{"name": s["name"], "status": s["status"], "conclusion": s["conclusion"],
                         "started_at": s.get("started_at"), "completed_at": s.get("completed_at")}
@@ -2112,13 +2112,14 @@ def app_history_one(repo, token):
         except Exception as e:  # noqa: BLE001
             deploy = {"set_up": False, "error": mask_secrets(str(e))[:240]}
         try:
-            where = build_on(repo, token)
+            place = choose_place(repo, token, "publish", busy=_gh_busy())
+            where = place["mode"]
         except Exception:  # noqa: BLE001
-            where = None       # unknown: the page shows no switch rather than a guess
+            place, where = None, None       # unknown: the page shows no switch rather than a guess
         return {"repo": repo, "github": full(repo), "package": pkg, "on_main": summ["on_main"], "has_promote": summ["has_promote"],
                 "block": summ.get("block"), "in_progress": summ["in_progress"], "main_sha": summ["main_sha"],
                 "main_title": summ["main_title"], "current": current, "next": nxt, "runs": runs, "deploy": deploy,
-                "build_on": where}
+                "build_on": where, "place": place}
     except Exception as e:  # noqa: BLE001
         return {"repo": repo, "error": mask_secrets(str(e))[:240]}
 
@@ -2204,35 +2205,147 @@ def deploy_summary(repo, token, main_sha, play_commit):
     return out
 
 
-BUILD_VAR = "BUILD_ON"   # repo variable read by the workflows: "pc" = Mani's PC runner, anything else = GitHub's machines
+BUILD_VAR = "BUILD_ON"     # repo variable the workflows read: "pc" = Mani's PC runner, anything else = GitHub's machines
+MODE_VAR = "BUILD_MODE"    # Mani's choice in App history: "auto" (the coordinator decides), "github" or "pc"
+MODES = ("auto", "github", "pc")
+LONG_BUILD_S = 10 * 60     # a build that takes longer than this on GitHub's machines goes to the PC when it is on
+GH_BUSY_S = 3 * 60         # GitHub is "busy" when a job has waited this long for one of its machines
 
 
-def build_on(repo, token):
-    """Where this app's release and deploy workflows run: "github" (default) or "pc"."""
+def repo_var(repo, name, token):
     try:
-        v = gh_get(f"repos/{full(repo)}/actions/variables/{BUILD_VAR}", token).get("value")
+        return (gh_get(f"repos/{full(repo)}/actions/variables/{name}", token).get("value") or "").strip().lower()
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
-        v = None
-    return "pc" if (v or "").strip().lower() == "pc" else "github"
+        return None
+
+
+def set_repo_var(repo, name, value, token):
+    base = f"repos/{full(repo)}/actions/variables"
+    code, res = gh_send("PATCH", f"{base}/{name}", token, {"name": name, "value": value})
+    if code == 404:
+        code, res = gh_send("POST", base, token, {"name": name, "value": value})
+    return code, res
+
+
+def build_mode(repo, token):
+    """Mani's choice: "auto" (default), "github" or "pc". Before BUILD_MODE existed, BUILD_ON=pc meant "pc"."""
+    m = repo_var(repo, MODE_VAR, token)
+    if m in MODES:
+        return m
+    return "pc" if repo_var(repo, BUILD_VAR, token) == "pc" else "auto"
+
+
+def build_on(repo, token):
+    """Where this app's release workflows run next: "github" or "pc" (the BUILD_ON variable)."""
+    return "pc" if repo_var(repo, BUILD_VAR, token) == "pc" else "github"
+
+
+def _median(xs):
+    xs = sorted(xs)
+    return xs[len(xs) // 2] if xs else None
+
+
+def build_times(repo, token):
+    """Typical Play build time in seconds on GitHub's machines and on the PC, from the last finished builds
+    (test builds count: they build the same bundle). Job time only, without waiting for a machine."""
+    runs = gh_get(f"repos/{full(repo)}/actions/workflows/play-release.yml/runs?per_page=12", token).get("workflow_runs", [])
+    took = {"github": [], "pc": []}
+    for r in [r for r in runs if r["status"] == "completed" and r["conclusion"] == "success"][:8]:
+        for j in run_jobs(repo, r, token):
+            if j.get("started_at") and j.get("completed_at"):
+                s = (parse_time(j["completed_at"]) - parse_time(j["started_at"])).total_seconds()
+                took["github" if on_github(j.get("runner")) else "pc"].append(s)
+    return {k: _median(v) for k, v in took.items()}
+
+
+def pc_online(repo, token):
+    """Is one of the PC's runners for this repo online (it can take a build now)?"""
+    try:
+        rn = gh_get(f"repos/{full(repo)}/actions/runners", token).get("runners", [])
+    except Exception:  # noqa: BLE001
+        return False
+    return any(r["status"] == "online" for r in rn)
+
+
+def github_busy(token, now=None):
+    """Seconds the longest job has waited for one of GitHub's machines across the apps (0 = none waiting)."""
+    now = now or datetime.now(timezone.utc)
+    longest = 0
+    for repo in release_repos():
+        try:
+            runs = gh_get(f"repos/{full(repo)}/actions/runs?status=queued&per_page=10", token).get("workflow_runs", [])
+        except Exception:  # noqa: BLE001
+            continue
+        for r in runs:
+            waited = (now - parse_time(r["created_at"])).total_seconds()
+            if waited < GH_BUSY_S:
+                continue
+            jobs = run_jobs(repo, r, token)
+            if any(not j.get("runner") and not any(l in ("self-hosted", "mani-pc") for l in j.get("labels", [])) for j in jobs):
+                longest = max(longest, waited)
+    return longest
+
+
+def mins(s):
+    return f"about {max(1, round(s / 60))} min" if s else "unknown"
+
+
+def choose_place(repo, token, what="publish", busy=None):
+    """The coordinator's choice for the next build: {where, mode, reason, alert, github_s, pc_s, pc_online}.
+    Short builds run on GitHub's machines. Long ones (over LONG_BUILD_S on GitHub) or any build while GitHub is
+    busy go to the PC if its runners are on; if they are off, GitHub builds it and the page asks to switch them on."""
+    mode = build_mode(repo, token)
+    online = pc_online(repo, token)
+    times = build_times(repo, token) if what == "publish" else {"github": None, "pc": None}
+    out = {"mode": mode, "pc_online": online, "github_s": times["github"], "pc_s": times["pc"], "alert": None}
+    if mode == "github":
+        return {**out, "where": "github", "reason": "You chose GitHub for this app."}
+    if mode == "pc":
+        return {**out, "where": "pc", "reason": "You chose your PC for this app.",
+                "alert": None if online else "Your PC's runners are off: the build waits until you switch them on (Start runners)."}
+    if what != "publish":
+        return {**out, "where": "github", "reason": "Promote only moves a release on Google Play: quick on GitHub."}
+    busy = github_busy(token) if busy is None else busy
+    long_ = (times["github"] or 0) > LONG_BUILD_S
+    if not long_ and not busy:
+        return {**out, "where": "github", "reason": f"Short build ({mins(times['github'])} on GitHub's machines)."
+                if times["github"] else "No build time known yet: GitHub's machines first."}
+    why = (f"GitHub's machines are busy (a job has waited {mins(busy)})" if busy
+           else f"This build takes {mins(times['github'])} on GitHub's machines")
+    if online:
+        return {**out, "where": "pc", "reason": why + ", so your PC builds it" + (f" ({mins(times['pc'])} there)" if times["pc"] else "")
+                + (" and GitHub's free minutes stay for short builds." if not busy else ".")}
+    return {**out, "where": "github", "reason": why + ", and your PC's runners are off, so GitHub builds it.",
+            "alert": "Switch on your PC's runners (Start runners) to make builds like this faster."}
 
 
 def set_build_on(body, token):
-    """Switch an app's builds between GitHub's machines and the PC. Only called after Mani confirmed in the page."""
-    repo, where = body.get("repo"), body.get("where")
+    """Mani's choice for an app: auto, GitHub or PC. Only called after Mani confirmed in the page."""
+    repo, mode = body.get("repo"), body.get("where")
     if repo not in release_repos():
         return 400, {"message": "unknown app"}
-    if where not in ("github", "pc"):
-        return 400, {"message": "Pick GitHub or PC."}
-    base = f"repos/{full(repo)}/actions/variables"
-    code, res = gh_send("PATCH", f"{base}/{BUILD_VAR}", token, {"name": BUILD_VAR, "value": where})
-    if code == 404:
-        code, res = gh_send("POST", base, token, {"name": BUILD_VAR, "value": where})
+    if mode not in MODES:
+        return 400, {"message": "Pick Auto, GitHub or PC."}
+    code, res = set_repo_var(repo, MODE_VAR, mode, token)
+    if code in (201, 204) and mode != "auto":
+        code, res = set_repo_var(repo, BUILD_VAR, mode, token)
     if code in (201, 204):
         _history["at"] = 0.0
-        return 200, {"message": f"{repo} now builds on " + ("your PC." if where == "pc" else "GitHub's machines.")}
+        return 200, {"message": f"{repo}: " + {"auto": "the coordinator picks GitHub or your PC for each build.",
+                                                  "github": "builds on GitHub's machines.", "pc": "builds on your PC."}[mode]}
     return code, {"message": "GitHub refused: " + str(res.get("message"))}
+
+
+def place_build(repo, token, what):
+    """Set BUILD_ON for the build about to start, as the coordinator chose. Returns the choice."""
+    choice = choose_place(repo, token, what)
+    if build_on(repo, token) != choice["where"]:
+        code, res = set_repo_var(repo, BUILD_VAR, choice["where"], token)
+        if code not in (201, 204):
+            raise RuntimeError("GitHub refused to set BUILD_ON: " + str(res.get("message")))
+    return choice
 
 
 def dispatch_deploy(body, token):
@@ -2251,6 +2364,16 @@ def dispatch_deploy(body, token):
         _history["at"] = 0.0
         return 200, {"message": f"Deploying {repo} ({main_sha[:7]}). Watch it on the Live page."}
     return code, {"message": "GitHub refused: " + str(res.get("message"))}
+
+
+_busy = {"at": 0.0, "s": 0}
+
+
+def _gh_busy():
+    """github_busy, read at most once a minute (App history asks for every app)."""
+    if time.time() - _busy["at"] > 60:
+        _busy.update(at=time.time(), s=github_busy(token_cached()))
+    return _busy["s"]
 
 
 def app_history(fresh=False):
@@ -2278,11 +2401,14 @@ def dispatch_release(body, token):
             return 409, {"message": (rs or {}).get("block") or "Workflow not on main yet."}
         if rs.get("block"):
             return 409, {"message": rs["block"]}
+        choice = place_build(repo, token, "publish")
         code, res = gh_send("POST", f"repos/{full(repo)}/actions/workflows/play-release.yml/dispatches", token,
                             {"ref": "main", "inputs": {"track": track}})
         if code == 404:
             return 409, {"message": "Workflow not on main yet."}
-        return (200, {"message": f"Publishing {repo} to {track}. Watch it build on the Live page."}) if code == 204 \
+        where = "your PC" if choice["where"] == "pc" else "GitHub's machines"
+        msg = f"Publishing {repo} to {track} on {where}. {choice['reason']}" + (f" {choice['alert']}" if choice.get("alert") else "")
+        return (200, {"message": msg, "alert": choice.get("alert")}) if code == 204 \
             else (code, {"message": "GitHub refused: " + str(res.get("message"))})
     if action == "promote":
         frm, to, vc = body.get("from"), body.get("to"), str(body.get("version_code") or "")
@@ -2293,6 +2419,7 @@ def dispatch_release(body, token):
         if not on_main(repo, ".github/workflows/play-promote.yml", token):
             return 409, {"message": "Promote workflow not on main yet."}
         inputs = {"from": frm, "to": to}
+        place_build(repo, token, "promote")
         if vc.isdigit():
             inputs["version_code"] = vc
         code, res = gh_send("POST", f"repos/{full(repo)}/actions/workflows/play-promote.yml/dispatches", token,
