@@ -120,7 +120,7 @@ class Agent(unittest.TestCase):
 class Updates(unittest.TestCase):
     """What the app's Check for updates shows, and Update now."""
     def setUp(self):
-        self.saved = {k: getattr(U, k) for k in ("agent_have", "dashboard_have", "main_sha", "busy_reason", "whats_new")}
+        self.saved = {k: getattr(U, k) for k in ("agent_have", "dashboard_have", "main_sha", "busy_reason", "whats_new", "recent")}
         self.saved_tok = S.token_cached
         S.token_cached = lambda: "tok"
         U.agent_have = lambda tok: "a" * 40
@@ -128,6 +128,7 @@ class Updates(unittest.TestCase):
         U.main_sha = lambda repo, tok: ("b" * 40) if repo == U.AGENT_REPO else ("d" * 40)
         U.whats_new = lambda repo, have, want, tok: ["Add a Runners screen"] if have != want else []
         U.busy_reason = lambda: None
+        U.recent = lambda repo, have, tok: [{"sha": have[:7], "date": "2026-12-06T10:00:00Z", "title": "Running commit"}]
         U.state["requested"] = None
         U.kick.clear()
 
@@ -146,6 +147,21 @@ class Updates(unittest.TestCase):
         self.assertEqual(agent["new"], ["Add a Runners screen"])
         self.assertFalse(dash["update"])
         self.assertEqual(dash["new"], [])
+        self.assertEqual(agent["recent"][0]["sha"], "aaaaaaa")   # About screen: what the PC really runs, with dates
+
+    def test_recent_reads_the_running_commit_history(self):
+        U.recent = self.saved["recent"]
+        seen = []
+        saved_get = S.gh_get
+        S.gh_get = lambda path, tok: seen.append(path) or [
+            {"sha": "c" * 40, "commit": {"committer": {"date": "2026-12-05T09:00:00Z"}, "message": "Add About\n\nbody"}}]
+        try:
+            out = U.recent("Maniatramco/workshop-agent", "c" * 40, "tok")
+        finally:
+            S.gh_get = saved_get
+        self.assertEqual(out, [{"sha": "ccccccc", "date": "2026-12-05T09:00:00Z", "title": "Add About"}])
+        self.assertIn("sha=" + "c" * 40, seen[0])
+        self.assertEqual(U.recent("x/y", "", "tok"), [])
 
     def test_update_now_wakes_the_loop_and_says_why_it_waits(self):
         self.assertIn("now", U.update_now())
