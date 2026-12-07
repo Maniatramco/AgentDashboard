@@ -540,6 +540,7 @@
   .csteps b { height: 5px; border-radius: 3px; background: var(--idle-bg); }
   .csteps b.done { background: var(--ok); } .csteps b.cur { background: var(--run); animation: blink 1.4s infinite; } .csteps b.fail { background: var(--fail); }
   .cstep { font-size: 12px; color: var(--run); font-weight: 600; margin-top: 6px; }
+  .ccard.now.gh { margin-bottom: 12px; }
   .cslots { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
   .cslots i { width: 10px; height: 10px; border-radius: 3px; background: var(--idle-bg); border: 1px solid var(--line-2); }
   .cslots i.busy { background: var(--run); border-color: var(--run); }
@@ -853,7 +854,7 @@
             <div class="flow flow3">
               <div class="col"><div class="coltitle">GitHub</div><div id="relRepo" class="node"></div></div>
               <div class="edge" id="r1"><i class="p"></i><i class="p"></i><i class="p"></i><span class="elabel" id="r1l"></span></div>
-              <div class="col"><div class="coltitle">Your PC</div><div id="relPc" class="node"></div></div>
+              <div class="col"><div class="coltitle" id="relWhere">Build machine</div><div id="relPc" class="node"></div></div>
               <div class="edge" id="r2"><i class="p"></i><i class="p"></i><i class="p"></i><span class="elabel" id="r2l"></span></div>
               <div class="col"><div class="coltitle">Google Play</div><div id="relPlay" class="node big"></div></div>
             </div>
@@ -873,7 +874,7 @@
         <div class="kpis" id="kpis"></div>
 
         <div class="panel hidden" id="relPanel">
-          <div class="phead"><h3>Play Store releases</h3><span class="sub">Publish main to Google Play from here. It builds on your PC and uploads to the track you pick.</span></div>
+          <div class="phead"><h3>Play Store releases</h3><span class="sub">Publish main to Google Play from here. It builds on GitHub's machines (or on your PC, if you switch an app to it in App history) and uploads to the track you pick.</span></div>
           <div class="pbody"><div class="relgrid" id="releases"></div></div>
         </div>
       </section>
@@ -1573,7 +1574,7 @@ function renderFlows(f) {
       return `<div class="task" data-r="${esc(t.repo)}" ${openAttr(t)} title="Open details">
         <div><div class="tt">${t.link ? esc(t.link.kind) + ' #' + t.link.number + ' ' : ''}${esc(t.title || t.workflow)}</div>
           <div class="tm">${repo(t.repo)}<span>${esc(t.workflow)}</span>${t.trigger && t.trigger.toLowerCase() !== (t.workflow || '').toLowerCase() ? `<span>${esc(t.trigger)}</span>` : ''}
-          <span>${t.runner ? '<b>' + esc(t.runner) + '</b>' : 'waiting for a worker'}</span>
+          <span>${t.runner ? '<b>' + esc(workerName(t)) + '</b>' : 'waiting for a worker'}</span>
           ${t.running_s != null ? '<span class="num" data-since="' + new Date(Date.now() - t.running_s * 1000).toISOString() + '">' + dur(t.running_s) + '</span>' : ''}
           ${t.gh_delayed ? pill('warn', 'GitHub lagging') : ''}${t.duplicate ? pill('bad', 'duplicate run') : ''}
           ${t.claude && t.id ? `<a href="#" data-kind="session" data-repo="${esc(t.repo)}" data-id="${t.id}" style="font-weight:600;color:#D97757">Claude session</a>` : ''}</div></div>
@@ -1597,6 +1598,20 @@ function renderMem() {
     $('cMem').title = `Ubuntu (WSL) on your PC: ${(w.ram_used / 1e9).toFixed(1)} of ${(w.ram_total / 1e9).toFixed(1)} GB in use`;
     $('cMem').innerHTML = `PC memory <span class="bar"><i style="width:${pct}%"></i></span> <b>${pct}%</b>${pct >= 85 ? ' · high' : ''}`;
   } else $('cMem').innerHTML = '';
+}
+const workerName = (t) => t.where === 'github' ? "GitHub's machine" : t.runner;
+// builds running on GitHub's machines: the PC queue knows nothing about them, so they get their own cards
+function githubBuilds(f) {
+  const st = f.rel_stages || [];
+  return (f.tasks || []).filter(t => t.where === 'github' && t.status !== 'completed' && inRepo(t.repo)).map(t => {
+    const steps = t.lane === 'release' && st.length ? `<div class="csteps">${st.map((s_, i) => `<b class="${t.failed && i === t.rel_stage ? 'fail' : i < t.rel_stage ? 'done' : i === t.rel_stage ? 'cur' : ''}" title="${esc(s_)}"></b>`).join('')}</div>` : '';
+    const step = t.lane === 'release' ? (t.step || '') : (t.detail || t.label || '');
+    return `<div class="ccard now gh" data-r="${esc(t.repo)}" data-gh-build="${esc(String(t.id))}">
+        <div class="cw"><span class="live"></span><span class="t">${esc(t.lane === 'release' ? t.label : (t.workflow || 'Job'))}</span></div>
+        <div class="cm">${repo(t.repo)}<span>running for ${dur(t.running_s)}</span><span>on GitHub's machine</span></div>
+        ${steps}${step ? `<div class="cstep">${esc(step)}</div>` : ''}
+        <div class="cacts">${t.url ? `<a class="btn sm" href="${esc(t.url)}" target="_blank" rel="noopener">Open run</a>` : ''}</div></div>`;
+  });
 }
 function renderCoordinator(f) {
   const q = (f.build_queue || []).filter(t => inRepo(t.repo));
@@ -1627,6 +1642,7 @@ function renderCoordinator(f) {
       <div class="cacts">${open(t.run_url)}${cancel(t)}</div></div>`).join('')
     : `<div class="cempty">${now ? 'Nothing waiting' : 'Empty. A new request starts right away.'}</div>`;
 
+  const gh = githubBuilds(f);
   const runners = (f.runners || []).filter(r => r.status === 'online');
   const slots = `<div class="cm" style="margin-top:10px">Workers on your PC</div><div class="cslots">${runners.map(r => `<i class="${r.busy ? 'busy' : ''}" title="${esc(r.name)}${r.busy ? ': busy' : ': idle'}"></i>`).join('')}</div>
     <div class="cm">${runners.filter(r => r.busy).length} busy, ${runners.filter(r => !r.busy).length} idle. Only one big build at a time.</div>`;
@@ -1638,7 +1654,8 @@ function renderCoordinator(f) {
         <div class="cw"><span class="live"></span><span class="t">${esc(now.what || 'Build')}</span></div>
         <div class="cm">${repo(now.repo)}<span>building for ${since(now.started_at)}</span><span>asked ${clock(now.requested_at)}</span></div>
         ${steps}<div class="cacts">${open(now.run_url)}${cancel(now, 'Stop build')}</div>${slots}</div>`;
-  } else $('cNow').innerHTML = `<div class="ccard"><div class="cw"><span class="t">Free</span></div><div class="cm">No big build is running. The next request goes straight in.</div>${slots}</div>`;
+  } else $('cNow').innerHTML = `<div class="ccard"><div class="cw"><span class="t">${gh.length ? 'Your PC is free' : 'Free'}</span></div><div class="cm">No big build is running${gh.length ? ' on your PC' : ''}. The next request goes straight in.</div>${slots}</div>`;
+  $('cNow').insertAdjacentHTML('afterbegin', gh.join(''));
 
   $('cDoneN').textContent = done.length || '';
   const mark = {ok: '✓', failed: '✕', cancelled: '–', finished: '✓'};
@@ -1652,7 +1669,7 @@ function renderCoordinator(f) {
   const flowing = (a) => $(a);
   flowing('ca1').classList.toggle('on', req.length > 0);
   flowing('ca2').classList.toggle('on', waiting.length > 0 || !!now);
-  flowing('ca3').classList.toggle('on', !!now || fin.length > 0);
+  flowing('ca3').classList.toggle('on', !!now || fin.length > 0 || gh.length > 0);
   const log = c.log || [];
   $('cLog').innerHTML = log.length ? log.map(l => `<li><time>${clock(l.at)}</time><span>${esc(l.text)}</span></li>`).join('')
     : `<li><time></time><span>Nothing yet. Each request, start and finish shows up here.</span></li>`;
@@ -1685,8 +1702,9 @@ function renderReleaseLane(rel, f) {
   $('relRepo').className = 'node ' + (live.length ? 'hot' : '');
   $('relRepo').innerHTML = `<span class="repo" data-r="${esc(t.repo)}" style="justify-content:center">${esc(t.repo)}</span>
     <div class="ns" style="margin-top:6px">main <b>${esc(t.commit)}</b></div><div class="ns">${esc(t.title || '')}</div>`;
+  $('relWhere').textContent = t.where === 'github' ? 'GitHub' : t.runner ? 'Your PC' : 'Build machine';
   $('relPc').className = 'node ' + (live.length ? 'hot' : 'dim');
-  $('relPc').innerHTML = `<div class="nt">${esc(t.runner || 'waiting for a worker')}</div>
+  $('relPc').innerHTML = `<div class="nt">${esc(t.runner ? workerName(t) : 'waiting for a worker')}</div>
     <div class="ns" style="color:${t.failed ? 'var(--fail)' : 'var(--run)'};font-weight:600">${done ? (t.failed ? 'Failed: ' : 'Finished: ') : ''}${esc(t.step)}</div>
     <div class="ns">${done ? 'took' : 'running'} <span ${done ? '' : `data-since="${new Date(Date.now() - t.running_s * 1000).toISOString()}"`}>${dur(t.running_s)}</span></div>`;
   const playState = !done ? (t.rel_stage >= 4 ? 'hot' : 'dim') : (t.conclusion === 'success' ? 'okdone' : 'faildone');
@@ -1706,7 +1724,7 @@ function renderReleaseLane(rel, f) {
     }).join('');
     return `<div class="task ${x.failed ? 'failed' : ''}" data-r="${esc(x.repo)}" data-kind="run" data-repo="${esc(x.repo)}" data-id="${x.id}" title="Open the live log">
       <div><div class="tt">${esc(x.workflow)}: ${esc(x.title || '')}</div>
-        <div class="tm">${repo(x.repo)}<span>main ${esc(x.commit)}</span><span>${x.runner ? '<b>' + esc(x.runner) + '</b>' : 'waiting for a worker'}</span>
+        <div class="tm">${repo(x.repo)}<span>main ${esc(x.commit)}</span><span>${x.runner ? '<b>' + esc(workerName(x)) + '</b>' : 'waiting for a worker'}</span>
         <span>${x.status === 'completed' ? (x.failed ? pill('bad', 'Failed') : pill('ok', 'Released')) : pill('run', 'Building')}</span></div></div>
       <div class="stepper s7">${steps}</div>
       ${x.failed && x.error ? `<div class="tdetail relerr" style="grid-column:1/-1">${icon('alert')}<span>${esc(x.error)}</span><a href="#" data-kind="run" data-repo="${esc(x.repo)}" data-id="${x.id}">View log</a></div>`

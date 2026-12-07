@@ -155,6 +155,19 @@ class DeployTests(unittest.TestCase):
         self.assertFalse(S.is_test_build({"display_title": "Play Store release"}))
         self.assertFalse(S.is_test_build({}))
 
+    def test_a_test_build_is_still_a_release_run(self):
+        # GitHub puts the run's own title in "name" once the workflow sets run-name; the file tells what it is
+        self.assertTrue(S.is_release_wf("Test build (nothing uploaded)", ".github/workflows/play-release.yml"))
+        self.assertTrue(S.is_release_wf("Anything", ".github/workflows/" + S.DEPLOY_WF))
+        self.assertTrue(S.is_release_wf("Play Store release"))
+        self.assertFalse(S.is_release_wf("Test build (nothing uploaded)", ".github/workflows/pr-screenshots.yml"))
+        self.assertFalse(S.is_release_wf("PR screenshots", None))
+
+    def test_githubs_machines_are_not_pc_workers(self):
+        self.assertTrue(S.on_github("GitHub Actions 1000000853"))
+        self.assertFalse(S.on_github("mani-pc-little-kitchen-2"))
+        self.assertFalse(S.on_github(None))
+
     def test_dispatch_refused_for_unknown_app(self):
         code, _ = S.act({"action": "deploy", "repo": "not-an-app"})
         self.assertEqual(code, 400)
