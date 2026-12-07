@@ -11,3 +11,4 @@ tests/fixtures/*
 !tests/fixtures/lk23-build.log
 !tests/fixtures/lk-prshots.jobs.json
 app/coordinator.json
+app/merge_queue.json

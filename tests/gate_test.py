@@ -10,6 +10,9 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
 import server as S  # noqa: E402
 import gate  # noqa: E402
+import tempfile  # noqa: E402
+
+S.MERGE_FILE = os.path.join(tempfile.mkdtemp(), "merge_queue.json")   # never the real queue
 
 
 ME = {"login": "Maniatramco"}   # statuses the PC and the dashboard post
@@ -83,6 +86,7 @@ class GateTests(unittest.TestCase):
         gate.LOG_DIR = "/tmp/gate-test-logs"
         gate.fetch_raw = lambda repo, path, ref, token: self.gh.raw[path]
         gate.retry_after.clear()
+        open(S.MERGE_FILE, "w").write("{}")
 
     def test_parse_verdict_structured(self):
         out = json.dumps({"type": "result", "structured_output": {"verdict": "pass", "summary": "ok", "issues": []}})
@@ -148,8 +152,10 @@ class GateTests(unittest.TestCase):
         self.assertEqual({i["name"] for i in items}, {"ci-ok", "ai-review", "screenshots"})
         self.gh.pulls[7] = pr("new999")
         code, res = S.act({"repo": "little-kitchen", "number": 7, "action": "merge"})
-        self.assertEqual(code, 409)
+        self.assertEqual(code, 202)                     # kept: it merges when the checks pass
+        self.assertTrue(res["queued"])
         self.assertFalse(any(p.endswith("/merge") for _, p, _ in self.gh.sent))
+        self.assertEqual(S.merge_queue_view("little-kitchen", 7)["state"], "checking")
 
     def _green(self, sha):
         for c in ("ci-ok", "ai-review", "screenshots"):
@@ -168,10 +174,87 @@ class GateTests(unittest.TestCase):
         self.gh.pulls[7] = pr()
         self.gh.behind = 2
         code, res = S.act({"repo": "little-kitchen", "number": 7, "action": "merge"})
-        self.assertEqual(code, 409)
-        self.assertIn("updated", res["message"])
+        self.assertEqual(code, 202)
+        self.assertIn("up to date with main", res["message"])
         self.assertTrue(any(p.endswith("/update-branch") for _, p, _ in self.gh.sent))
         self.assertFalse(any(p.endswith("/merge") for _, p, _ in self.gh.sent))
+
+    # ---- merge when the checks pass
+    def _press(self, n=7):
+        return S.act({"repo": "little-kitchen", "number": n, "action": "merge"})
+
+    def _merged(self):
+        return [b for m, p, b in self.gh.sent if p.endswith("/merge")]
+
+    def test_queued_merge_goes_through_after_the_update_passes(self):
+        self._green("abc123")
+        self.gh.pulls[7] = pr()
+        self.gh.behind = 1
+        self.assertEqual(self._press()[0], 202)
+        # GitHub made the update commit: its parents are the pressed commit and main
+        self.gh.pulls[7] = pr("upd1")
+        self.gh.commits["upd1"] = {"parents": [{"sha": "abc123"}, {"sha": "main1"}]}
+        self.gh.behind = 0
+        real, S.on_main_history = S.on_main_history, lambda repo, sha, token: sha == "main1"
+        try:
+            S.merge_queue_run()
+            self.assertEqual(S.merge_queue_view("little-kitchen", 7)["state"], "checking")   # gate not done yet
+            self.assertEqual(self._merged(), [])
+            self._green("upd1")
+            S.merge_queue_run()
+        finally:
+            S.on_main_history = real
+        self.assertEqual([b["sha"] for b in self._merged()], ["upd1"])                 # exactly the checked commit
+        v = S.merge_queue_view("little-kitchen", 7)
+        self.assertEqual((v["state"], v["done"]), ("merged", True))
+
+    def test_new_push_after_the_tap_stops_it(self):
+        self.gh.pulls[7] = pr("abc123")
+        self._press()
+        self.gh.pulls[7] = pr("someone2")
+        self.gh.commits["someone2"] = {"parents": [{"sha": "abc123"}]}
+        self._green("someone2")
+        S.merge_queue_run()
+        self.assertEqual(S.merge_queue_view("little-kitchen", 7)["state"], "stopped")
+        self.assertEqual(self._merged(), [])
+
+    def test_failing_gate_after_the_tap_stops_it(self):
+        self.gh.pulls[7] = pr()
+        self._press()
+        self.gh.statuses["abc123"] = [{"context": "ci-ok", "state": "failure", "description": "", "creator": ME}]
+        S.merge_queue_run()
+        v = S.merge_queue_view("little-kitchen", 7)
+        self.assertEqual(v["state"], "stopped")
+        self.assertIn("problems", v["note"])
+        self.assertEqual(self._merged(), [])
+
+    def test_one_pr_per_app_at_a_time(self):
+        p8 = pr()
+        p8["number"], p8["head"] = 8, dict(p8["head"], sha="eee8")
+        self.gh.pulls[7], self.gh.pulls[8] = pr(), p8
+        self._press(7)
+        self._press(8)
+        self.assertEqual(S.merge_queue_view("little-kitchen", 8)["state"], "waiting")
+        self._green("abc123")
+        S.merge_queue_run()
+        self.assertEqual(S.merge_queue_view("little-kitchen", 7)["state"], "merged")
+        self.assertEqual(S.merge_queue_view("little-kitchen", 8)["state"], "checking")   # its turn now
+
+    def test_cancel(self):
+        self.gh.pulls[7] = pr()
+        self._press()
+        code, res = S.act({"repo": "little-kitchen", "number": 7, "action": "merge_cancel"})
+        self.assertEqual(code, 200)
+        self.assertIsNone(S.merge_queue_view("little-kitchen", 7))
+        self._green("abc123")
+        S.merge_queue_run()
+        self.assertEqual(self._merged(), [])
+
+    def test_failing_now_is_refused_not_queued(self):
+        self.gh.statuses["abc123"] = [{"context": "ci-ok", "state": "failure", "description": "", "creator": ME}]
+        self.gh.pulls[7] = pr()
+        self.assertEqual(self._press()[0], 409)
+        self.assertIsNone(S.merge_queue_view("little-kitchen", 7))
 
     def test_needs_check(self):
         self.assertTrue(gate.needs_check("little-kitchen", "zzz", "pr", "t", set()))
