@@ -454,6 +454,24 @@ def on_main_history(repo, sha, token):
     return False
 
 
+def gate_file_from_main(repo, run, token):
+    """Whether a merge-gate run used the workflow file from main.
+    workflow_dispatch runs the file at the ref it was started on: that must be main (a commit in main's history).
+    pull_request_target runs the file from the PR's base branch, and GitHub records the PR's own commit as the
+    run's commit, so the base is what counts: it must be main, at a commit in main's history, and the PR's base
+    must never have been switched (a PR opened against a branch with its own gate file, then moved to main)."""
+    ev = run.get("event")
+    if ev == "workflow_dispatch":
+        return run.get("head_branch") == "main" and on_main_history(repo, run.get("head_sha") or "", token)
+    if ev != "pull_request_target":
+        return False
+    prs = [p for p in run.get("pull_requests") or [] if (p.get("base") or {}).get("ref") == "main"]
+    if len(prs) != 1 or not on_main_history(repo, prs[0]["base"].get("sha") or "", token):
+        return False
+    events = gh_get(f"repos/{full(repo)}/issues/{prs[0]['number']}/events?per_page=100", token)
+    return not any(e.get("event") == "base_ref_changed" for e in events)
+
+
 def gate_status_ok(repo, x, sha, token):
     """Whether a gate commit status may be believed (see GATE_WF). Only a pass needs proof: a failure or a
     pending can only hold a merge back."""
@@ -471,9 +489,7 @@ def gate_status_ok(repo, x, sha, token):
         return False
     try:
         run = gh_get(f"repos/{full(repo)}/actions/runs/{m.group(1)}", token)
-        if run.get("path") != GATE_WF or run.get("event") not in ("pull_request_target", "workflow_dispatch"):
-            return False
-        if sha not in (run.get("display_title") or "") or not on_main_history(repo, run.get("head_sha") or "", token):
+        if run.get("path") != GATE_WF or sha not in (run.get("display_title") or "") or not gate_file_from_main(repo, run, token):
             return False
         jobs = gh_get(f"repos/{full(repo)}/actions/runs/{m.group(1)}/jobs?filter=latest&per_page=20", token).get("jobs", [])
     except Exception:  # noqa: BLE001

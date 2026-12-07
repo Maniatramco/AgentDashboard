@@ -34,6 +34,7 @@ class Fake:
         self.prs = []
         self.commits = {}
         self.sent = []
+        self.events = {}       # PR number -> issue events
 
     def get(self, path, token, accept=None):
         if "/statuses?" in path:
@@ -71,6 +72,8 @@ class Fake:
             return {"number": 7, "body": ""}
         if "/issues/" in path and "/comments" in path:
             return []
+        if "/issues/" in path and "/events" in path:
+            return self.events.get(int(path.split("/issues/")[1].split("/")[0]), [])
         raise AssertionError("unexpected GET " + path)
 
     def send(self, method, path, token, body=None):
@@ -98,9 +101,14 @@ class Base(unittest.TestCase):
         gate.dispatched.clear()
         self.gh.files[S.GATE_WF] = True
 
-    def run_(self, rid=1, path=S.GATE_WF, event="pull_request_target", title=None, head=MAIN_OLD,
-             build="success", review="success", status="completed", created=None):
-        self.gh.runs[rid] = {"id": rid, "path": path, "event": event, "head_sha": head, "status": status,
+    def run_(self, rid=1, path=S.GATE_WF, event="pull_request_target", title=None, base="main", base_sha=MAIN_OLD,
+             build="success", review="success", status="completed", created=None, branch=None):
+        # as GitHub records them: a pull_request_target run carries the PR's own commit and branch, and the
+        # PR's base (where its workflow file came from); a workflow_dispatch run carries the ref it ran from
+        prt = event == "pull_request_target"
+        self.gh.runs[rid] = {"id": rid, "path": path, "event": event, "status": status,
+                             "head_sha": SHA if prt else base_sha, "head_branch": branch or ("fix" if prt else "main"),
+                             "pull_requests": [{"number": 7, "base": {"ref": base, "sha": base_sha}}] if prt else [],
                              "conclusion": "success" if status == "completed" else None,
                              "display_title": title if title is not None else f"Merge gate PR 7 at {SHA}",
                              "created_at": created or iso(datetime.now(timezone.utc)),
@@ -130,9 +138,31 @@ class TrustTests(Base):
         self.status("ci-ok", "success")
         self.assertEqual(self.believed(), {})
 
-    def test_pass_from_a_gate_file_that_never_was_on_main_does_not_count(self):
-        # a PR to a branch that carries its own merge-gate.yml: the run's commit is not in main's history
-        self.run_(head=BRANCH_TIP)
+    def test_pass_from_a_pr_to_another_branch_does_not_count(self):
+        # a PR to a branch that carries its own merge-gate.yml runs that file, not main's
+        self.run_(base="evil", base_sha=BRANCH_TIP)
+        self.status("ci-ok", "success")
+        self.assertEqual(self.believed(), {})
+
+    def test_pass_from_a_base_that_is_not_mains_history_does_not_count(self):
+        self.run_(base_sha=BRANCH_TIP)
+        self.status("ci-ok", "success")
+        self.assertEqual(self.believed(), {})
+
+    def test_pass_from_a_pr_whose_base_was_switched_does_not_count(self):
+        # opened against a branch with its own gate file, then moved to main
+        self.run_()
+        self.gh.events[7] = [{"event": "base_ref_changed"}]
+        self.status("ci-ok", "success")
+        self.assertEqual(self.believed(), {})
+
+    def test_pass_from_a_run_started_by_hand_on_main_counts(self):
+        self.run_(event="workflow_dispatch")
+        self.status("ci-ok", "success")
+        self.assertEqual(self.believed(), {"ci-ok": "success"})
+
+    def test_pass_from_a_run_started_by_hand_on_a_branch_does_not_count(self):
+        self.run_(event="workflow_dispatch", base_sha=BRANCH_TIP, branch="evil")
         self.status("ci-ok", "success")
         self.assertEqual(self.believed(), {})
 
